@@ -1,0 +1,14 @@
+# Cell.js Configuration
+# VSCode Extension 构建配置
+
+targets:
+  - backend
+
+backend:
+  cell:
+    includeModules: false
+    webpack:
+      config:
+        devtool: source-map
+        output:
+          devtoolModuleFilenameTemplate: '[absolute-resource-path]'
