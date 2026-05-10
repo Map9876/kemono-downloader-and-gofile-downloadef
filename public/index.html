@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>微信 ClawBot 消息查看器</title>
+  <style>
+    :root {
+      --bg: #0f0f0f;
+      --card: #1a1a2e;
+      --accent: #00d4aa;
+      --accent2: #7c3aed;
+      --text: #e0e0e0;
+      --text2: #888;
+      --danger: #ef4444;
+      --border: #2a2a3e;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .header {
+      background: linear-gradient(135deg, var(--accent2), var(--accent));
+      padding: 20px 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .header h1 { font-size: 20px; font-weight: 600; }
+    .header .status-badge {
+      background: rgba(255,255,255,0.2);
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+    }
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+
+    /* 二维码区域 */
+    .qr-section {
+      text-align: center;
+      padding: 40px;
+      background: var(--card);
+      border-radius: 16px;
+      margin-bottom: 20px;
+      border: 1px solid var(--border);
+    }
+    .qr-section h2 { margin-bottom: 8px; font-size: 22px; }
+    .qr-section p { color: var(--text2); margin-bottom: 24px; font-size: 14px; }
+    .qr-image {
+      max-width: 280px;
+      margin: 0 auto;
+      border-radius: 12px;
+      background: #fff;
+      padding: 16px;
+    }
+    .qr-image img { width: 100%; height: auto; display: block; }
+    .qr-spinner {
+      width: 200px; height: 200px;
+      border: 4px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin: 20px auto;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* 消息区域 */
+    .messages-section {
+      display: none;
+    }
+    .messages-section.active { display: block; }
+    .connection-bar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 20px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+    }
+    .connection-bar .remaining {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .messages-list {
+      max-height: calc(100vh - 300px);
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .messages-list::-webkit-scrollbar { width: 6px; }
+    .messages-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+    .msg-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 10px;
+      transition: border-color 0.2s;
+    }
+    .msg-card:hover { border-color: var(--accent); }
+    .msg-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .msg-type {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .msg-type.text { background: #1e3a5f; color: #60a5fa; }
+    .msg-type.image { background: #1e3f2f; color: #34d399; }
+    .msg-type.voice { background: #3f1e3a; color: #f472b6; }
+    .msg-type.video { background: #3f2f1e; color: #fbbf24; }
+    .msg-type.file { background: #2f1e3f; color: #a78bfa; }
+    .msg-type.link { background: #1e2f3f; color: #38bdf8; }
+    .msg-type.unknown { background: #333; color: #999; }
+    .msg-time { color: var(--text2); font-size: 12px; }
+    .msg-user { color: var(--text2); font-size: 12px; margin-bottom: 6px; }
+    .msg-content {
+      font-size: 15px;
+      line-height: 1.6;
+      word-break: break-all;
+    }
+    .msg-content img {
+      max-width: 100%;
+      border-radius: 8px;
+      margin-top: 8px;
+    }
+    .empty-state {
+      text-align: center;
+      padding: 60px 20px;
+      color: var(--text2);
+    }
+    .empty-state .icon { font-size: 48px; margin-bottom: 12px; }
+    .btn {
+      padding: 10px 24px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .btn-primary { background: var(--accent); color: #000; font-weight: 600; }
+    .btn-primary:hover { opacity: 0.85; }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover { opacity: 0.85; }
+    .btn-outline {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .btn-outline:hover { border-color: var(--accent); }
+
+    .reply-box {
+      display: flex;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .reply-box input {
+      flex: 1;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    .reply-box input:focus { border-color: var(--accent); }
+
+    .toast {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      padding: 12px 20px;
+      border-radius: 8px;
+      color: #fff;
+      font-size: 14px;
+      z-index: 999;
+      animation: slideIn 0.3s ease;
+    }
+    .toast.error { background: var(--danger); }
+    .toast.success { background: var(--accent); color: #000; }
+    @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>ClawBot 消息查看器</h1>
+    <div class="status-badge" id="statusBadge">未连接</div>
+  </div>
+
+  <div class="container">
+    <!-- 二维码区域 -->
+    <div class="qr-section" id="qrSection">
+      <h2>扫码连接微信 ClawBot</h2>
+      <p>使用微信扫描下方二维码，添加 ClawBot 对话框</p>
+      <div id="qrContainer">
+        <div class="qr-spinner"></div>
+        <p style="color:var(--text2);margin-top:12px">正在获取二维码...</p>
+      </div>
+      <div style="margin-top:20px;display:none" id="qrActions">
+        <button class="btn btn-outline" onclick="refreshQR()">刷新二维码</button>
+      </div>
+    </div>
+
+    <!-- 消息区域 -->
+    <div class="messages-section" id="messagesSection">
+      <div class="connection-bar">
+        <span>连接状态: <span class="remaining" id="connectionStatus">已连接</span></span>
+        <span>剩余时间: <span class="remaining" id="remainingTime">--</span></span>
+        <button class="btn btn-danger" onclick="logout()" style="padding:6px 16px;font-size:12px">断开连接</button>
+      </div>
+      <div class="messages-list" id="messagesList">
+        <div class="empty-state">
+          <div class="icon">💬</div>
+          <p>等待消息中...向 ClawBot 发送消息即可在此显示</p>
+        </div>
+      </div>
+      <div class="reply-box">
+        <input type="text" id="replyInput" placeholder="输入回复消息..." onkeydown="if(event.key==='Enter')sendReply()" />
+        <button class="btn btn-primary" onclick="sendReply()">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API = "";
+    let token = localStorage.getItem("clawbot_token") || "";
+    let pollTimer = null;
+    let statusTimer = null;
+    let allMessages = [];
+    let lastReplyTarget = null; // { toUserId, contextToken }
+
+    // ====== 初始化 ======
+    async function init() {
+      if (token) {
+        // 已有 token，验证是否有效
+        try {
+          const res = await fetch(`${API}/api/status`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.success) {
+              showMessages();
+              return;
+            }
+          }
+        } catch {}
+        // token 无效
+        localStorage.removeItem("clawbot_token");
+        token = "";
+      }
+      loadQRCode();
+    }
+
+    // ====== 二维码 ======
+    async function loadQRCode() {
+      document.getElementById("qrSection").style.display = "block";
+      document.getElementById("messagesSection").classList.remove("active");
+      document.getElementById("qrContainer").innerHTML =
+        '<div class="qr-spinner"></div><p style="color:var(--text2);margin-top:12px">正在获取二维码...</p>';
+
+      try {
+        const res = await fetch(`${API}/api/qrcode`);
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "获取二维码失败");
+
+        // 存储 qrcodeSessionId 临时用于轮询
+        window._qrSessionId = data.qrcodeSessionId;
+
+        // 显示二维码 —— 优先使用服务端生成的 QR Code 图片
+        let html = "";
+        if (data.qrDataUri) {
+          // 服务端已将微信链接转成 QR Code data URI
+          html = `<div class="qr-image"><img src="${data.qrDataUri}" alt="扫码添加 ClawBot" /></div>`;
+        } else if (data.qrcodeImgContent) {
+          if (data.qrcodeImgContent.startsWith("data:image/")) {
+            html = `<div class="qr-image"><img src="${data.qrcodeImgContent}" alt="QR Code" /></div>`;
+          } else if (data.qrcodeImgContent.startsWith("<svg")) {
+            html = `<div class="qr-image">${data.qrcodeImgContent}</div>`;
+          } else if (data.qrcodeImgContent.startsWith("http")) {
+            // 回退：URL 链接无法直接作为图片，提示用户复制链接
+            html = `<div class="qr-image" style="padding:20px;text-align:center">
+              <p style="color:var(--text2);margin-bottom:12px">无法生成二维码图片，请复制下方链接在微信中打开：</p>
+              <input type="text" value="${data.qrcodeImgContent}" readonly
+                style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);background:#111;color:var(--text);font-size:12px"
+                onclick="this.select();document.execCommand('copy')" />
+            </div>`;
+          }
+        }
+        if (!html) {
+          html = '<p style="color:var(--danger)">未获取到二维码数据</p>';
+        }
+        document.getElementById("qrContainer").innerHTML = html;
+        document.getElementById("qrActions").style.display = "block";
+        updateBadge("等待扫码", "#fbbf24");
+
+        // 开始轮询扫码状态
+        pollQRStatus();
+      } catch (e) {
+        document.getElementById("qrContainer").innerHTML =
+          `<p style="color:var(--danger)">获取二维码失败: ${e.message}</p>`;
+        document.getElementById("qrActions").style.display = "block";
+      }
+    }
+
+    function refreshQR() {
+      window._qrSessionId = null;
+      if (pollTimer) clearInterval(pollTimer);
+      loadQRCode();
+    }
+
+    async function pollQRStatus() {
+      pollTimer = setInterval(async () => {
+        if (!window._qrSessionId) return;
+        try {
+          const res = await fetch(
+            `${API}/api/qrcode-status?qrcodeSessionId=${window._qrSessionId}`
+          );
+          const data = await res.json();
+          if (data.status === "confirmed") {
+            clearInterval(pollTimer);
+            token = data.token;
+            localStorage.setItem("clawbot_token", token);
+            showToast("扫码成功，已连接！", "success");
+            updateBadge("已连接", "#34d399");
+            showMessages();
+          }
+        } catch {}
+      }, 2000);
+    }
+
+    // ====== 消息面板 ======
+    function showMessages() {
+      document.getElementById("qrSection").style.display = "none";
+      document.getElementById("messagesSection").classList.add("active");
+      updateBadge("已连接", "#34d399");
+
+      // 开始轮询消息
+      pollMessages();
+      // 定时更新连接状态
+      updateStatus();
+      statusTimer = setInterval(updateStatus, 30000);
+    }
+
+    async function pollMessages() {
+      try {
+        const res = await fetch(`${API}/api/messages`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          logout();
+          return;
+        }
+        const data = await res.json();
+        if (data.success && data.messages.length > 0) {
+          appendMessages(data.messages);
+        }
+      } catch {}
+      // 继续轮询，间隔 3 秒
+      pollTimer = setTimeout(pollMessages, 3000);
+    }
+
+    function appendMessages(newMsgs) {
+      const list = document.getElementById("messagesList");
+      // 清除空状态
+      const empty = list.querySelector(".empty-state");
+      if (empty) empty.remove();
+
+      for (const msg of newMsgs) {
+        // 去重
+        if (document.querySelector(`[data-msgid="${msg.msgId}"]`)) continue;
+
+        // 记住最近回复目标
+        lastReplyTarget = {
+          toUserId: msg.fromUserId,
+          contextToken: msg.contextToken,
+        };
+
+        const card = document.createElement("div");
+        card.className = "msg-card";
+        card.setAttribute("data-msgid", msg.msgId);
+
+        const timeStr = new Date(msg.receivedAt).toLocaleString("zh-CN");
+        let contentHtml = "";
+
+        switch (msg.type) {
+          case "text":
+            contentHtml = `<div class="msg-content">${escapeHtml(msg.content)}</div>`;
+            break;
+          case "image":
+            contentHtml = `<div class="msg-content">[图片] ${formatContent(msg.content)}</div>`;
+            break;
+          case "voice":
+            contentHtml = `<div class="msg-content">[语音] ${formatContent(msg.content)}</div>`;
+            break;
+          case "video":
+            contentHtml = `<div class="msg-content">[视频] ${formatContent(msg.content)}</div>`;
+            break;
+          case "file":
+            contentHtml = `<div class="msg-content">[文件] ${formatContent(msg.content)}</div>`;
+            break;
+          case "link":
+            contentHtml = `<div class="msg-content">[链接] ${formatContent(msg.content)}</div>`;
+            break;
+          default:
+            contentHtml = `<div class="msg-content"><pre style="white-space:pre-wrap;font-size:12px;color:#aaa">${escapeHtml(JSON.stringify(msg.rawItem, null, 2))}</pre></div>`;
+        }
+
+        card.innerHTML = `
+          <div class="msg-meta">
+            <span class="msg-type ${msg.type}">${msg.type}</span>
+            <span class="msg-time">${timeStr}</span>
+          </div>
+          <div class="msg-user">用户ID: ${msg.fromUserId || "未知"}</div>
+          ${contentHtml}
+        `;
+        list.appendChild(card);
+      }
+
+      // 滚动到底部
+      list.scrollTop = list.scrollHeight;
+    }
+
+    function formatContent(obj) {
+      if (!obj) return "";
+      if (typeof obj === "string") return escapeHtml(obj);
+      return `<pre style="white-space:pre-wrap;font-size:12px;color:#aaa">${escapeHtml(JSON.stringify(obj, null, 2))}</pre>`;
+    }
+
+    function escapeHtml(str) {
+      const d = document.createElement("div");
+      d.textContent = str;
+      return d.innerHTML;
+    }
+
+    // ====== 发送消息 ======
+    async function sendReply() {
+      const input = document.getElementById("replyInput");
+      const text = input.value.trim();
+      if (!text || !lastReplyTarget) return;
+
+      try {
+        const res = await fetch(`${API}/api/send`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            toUserId: lastReplyTarget.toUserId,
+            contextToken: lastReplyTarget.contextToken,
+            text,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          input.value = "";
+          showToast("发送成功", "success");
+        } else {
+          showToast(data.error || "发送失败", "error");
+        }
+      } catch (e) {
+        showToast("发送失败: " + e.message, "error");
+      }
+    }
+
+    // ====== 连接状态 ======
+    async function updateStatus() {
+      try {
+        const res = await fetch(`${API}/api/status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (data.success) {
+          const el = document.getElementById("remainingTime");
+          if (data.connectionRemainingHuman) {
+            el.textContent = data.connectionRemainingHuman;
+          } else {
+            el.textContent = "--";
+          }
+        }
+      } catch {}
+    }
+
+    // ====== 登出 ======
+    async function logout() {
+      if (pollTimer) clearTimeout(pollTimer);
+      if (statusTimer) clearInterval(statusTimer);
+      try {
+        await fetch(`${API}/api/logout`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {}
+      localStorage.removeItem("clawbot_token");
+      token = "";
+      allMessages = [];
+      lastReplyTarget = null;
+      document.getElementById("messagesList").innerHTML =
+        '<div class="empty-state"><div class="icon">💬</div><p>等待消息中...</p></div>';
+      updateBadge("未连接", "");
+      loadQRCode();
+    }
+
+    // ====== UI 工具 ======
+    function updateBadge(text, color) {
+      const b = document.getElementById("statusBadge");
+      b.textContent = text;
+      b.style.color = color || "#fff";
+    }
+
+    function showToast(msg, type) {
+      const t = document.createElement("div");
+      t.className = `toast ${type}`;
+      t.textContent = msg;
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), 3000);
+    }
+
+    // 启动
+    init();
+  </script>
+</body>
+</html>

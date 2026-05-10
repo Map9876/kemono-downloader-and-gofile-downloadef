@@ -1,0 +1,14 @@
+{
+  "name": "weixin-clawbot-web",
+  "version": "1.0.0",
+  "description": "微信 ClawBot Web 扫码消息查看器",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "qrcode": "^1.5.4",
+    "uuid": "^10.0.0"
+  }
+}
