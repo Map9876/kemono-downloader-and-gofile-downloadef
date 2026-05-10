@@ -41,6 +41,19 @@
    原始路径: /root/.vscode-server/extensions/tencent-cloud.coding-copilot-4.3.20019762-universal/cell.yml
    说明: Cell.js 构建配置文件
 
+8. models.json
+   原始路径: /root/.codebuddy/models.json
+   说明: 自定义模型配置文件（Mimo等）
+   创建时间: 2026-05-10 (手动创建)
+
+9. fix-acc-config.js
+   原始路径: /workspace/fix-acc-config.js
+   说明: 用于更新 /etc/profile 中 ACC_PRODUCT_CONFIG_V2 添加 CustomModelsJSON
+
+10. add-mimo-to-product.js
+    原始路径: /workspace/add-mimo-to-product.js
+    说明: 用于向 product.json 添加 mimo 模型和更新 agent 模型列表
+
 ================================================================
 扩展目录完整结构
 ================================================================
