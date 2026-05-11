@@ -1,0 +1,2 @@
+nohup: ignoring input
+[2026-05-10T23:20:24.984Z] error got error from Code [38;2;140;140;140m{"error":{"errno":-111,"code":"ECONNREFUSED","syscall":"connect","address":"/tmp/vscode-ipc-1f6f567b-33c1-4581-a91c-2dc2e87349fe.sock"}}[0m
