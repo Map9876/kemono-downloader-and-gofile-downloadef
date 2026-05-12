@@ -1,0 +1,2 @@
+[console_scripts]
+gofile-dl = gofile_dl.cli:main

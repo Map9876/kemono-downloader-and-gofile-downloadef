@@ -1,0 +1,8 @@
+README.md
+pyproject.toml
+gofile_dl_proxy.egg-info/PKG-INFO
+gofile_dl_proxy.egg-info/SOURCES.txt
+gofile_dl_proxy.egg-info/dependency_links.txt
+gofile_dl_proxy.egg-info/entry_points.txt
+gofile_dl_proxy.egg-info/requires.txt
+gofile_dl_proxy.egg-info/top_level.txt

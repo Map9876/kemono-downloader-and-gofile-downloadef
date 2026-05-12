@@ -1,0 +1,13 @@
+version: '3.8'
+services:
+  openlist-baidu:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # 可选：部署者自己的百度应用参数（用户在前端填写自己的）
+      # - BAIDUYUN_UID=
+      # - BAIDUYUN_KEY=
+      # - BAIDUYUN_EXT=
+      - SERVER_PORT=3000
+    restart: unless-stopped

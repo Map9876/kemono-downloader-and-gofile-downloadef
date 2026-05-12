@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>百度网盘 Token 获取工具</title>
+    <style>
+        :root {
+            --bg: #f5f5f5;
+            --accent: #1a73e8;
+            --accent-hover: #1557b0;
+            --text: #202124;
+            --text-dim: #5f6368;
+            --error: #d93025;
+            --success: #1e8e3e;
+            --warn: #e37400;
+            --input-bg: #fff;
+            --input-border: #dadce0;
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+        }
+        .header {
+            text-align: center;
+            padding: 28px 16px 20px;
+        }
+        .header h1 {
+            font-size: 20px;
+            font-weight: 600;
+            color: var(--text);
+            margin-bottom: 6px;
+        }
+        .header p {
+            color: var(--text-dim);
+            font-size: 13px;
+        }
+        .section {
+            padding: 20px 16px;
+            border-bottom: 8px solid var(--bg);
+            background: #fff;
+        }
+        .section:last-of-type { border-bottom: none; }
+        .section-title {
+            font-size: 15px;
+            font-weight: 600;
+            margin-bottom: 16px;
+            color: var(--text);
+        }
+        .form-group {
+            margin-bottom: 14px;
+        }
+        label {
+            display: block;
+            font-size: 13px;
+            color: var(--text-dim);
+            margin-bottom: 6px;
+        }
+        input[type="text"] {
+            width: 100%;
+            padding: 10px 12px;
+            background: var(--input-bg);
+            border: 1px solid var(--input-border);
+            border-radius: 6px;
+            color: var(--text);
+            font-size: 14px;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            transition: border-color 0.2s;
+        }
+        input[type="text"]:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+        input[type="text"]:read-only {
+            background: #f8f9fa;
+        }
+        .callback-box {
+            margin-bottom: 16px;
+            padding: 12px;
+            background: #e8f0fe;
+            border-radius: 8px;
+        }
+        .callback-box strong {
+            display: block;
+            font-size: 12px;
+            color: var(--text-dim);
+            margin-bottom: 6px;
+        }
+        .callback-url-text {
+            font-family: monospace;
+            font-size: 13px;
+            color: var(--accent);
+            word-break: break-all;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .copy-small {
+            flex-shrink: 0;
+            padding: 3px 10px;
+            font-size: 12px;
+            background: var(--accent);
+            color: #fff;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .copy-small:active { opacity: 0.7; }
+
+        .step-hint {
+            font-size: 12px;
+            color: var(--text-dim);
+            margin-bottom: 16px;
+            line-height: 1.8;
+        }
+        .step-hint a { color: var(--accent); text-decoration: none; }
+        .step-num {
+            display: inline-block;
+            width: 18px;
+            height: 18px;
+            line-height: 18px;
+            text-align: center;
+            background: var(--accent);
+            color: #fff;
+            border-radius: 50%;
+            font-size: 11px;
+            margin-right: 4px;
+        }
+        .mode-tabs {
+            display: flex;
+            margin-bottom: 16px;
+            background: var(--bg);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        .mode-tab {
+            flex: 1;
+            padding: 10px;
+            text-align: center;
+            cursor: pointer;
+            font-size: 13px;
+            transition: all 0.2s;
+            background: transparent;
+            color: var(--text-dim);
+        }
+        .mode-tab.active {
+            background: #fff;
+            color: var(--accent);
+            font-weight: 600;
+        }
+        .checkbox-group {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            margin-bottom: 14px;
+            padding: 10px 12px;
+            background: #fef7e0;
+            border-radius: 8px;
+        }
+        .checkbox-group input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            margin-top: 2px;
+            accent-color: var(--accent);
+        }
+        .checkbox-group label {
+            margin: 0;
+            color: var(--text);
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .checkbox-group .hint {
+            display: block;
+            font-size: 11px;
+            color: var(--warn);
+            margin-top: 2px;
+        }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 12px 24px;
+            border: none;
+            border-radius: 6px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+            gap: 8px;
+            width: 100%;
+        }
+        .btn-primary {
+            background: var(--accent);
+            color: #fff;
+        }
+        .btn-primary:active { background: var(--accent-hover); }
+        .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-secondary {
+            background: transparent;
+            color: var(--accent);
+            border: 1px solid var(--accent);
+        }
+        .btn-secondary:active { background: #e8f0fe; }
+        .divider {
+            height: 1px;
+            background: var(--input-border);
+            margin: 16px 0;
+        }
+        .oob-section { display: none; }
+        .oob-section.show { display: block; }
+        .result-item {
+            margin-bottom: 12px;
+        }
+        .result-item label {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .result-item label span { color: var(--text-dim); font-size: 12px; }
+        .copy-btn {
+            padding: 3px 10px;
+            font-size: 12px;
+            background: var(--accent);
+            color: #fff;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .copy-btn:active { opacity: 0.7; }
+        .loading {
+            display: inline-block;
+            width: 16px;
+            height: 16px;
+            border: 2px solid rgba(255,255,255,0.3);
+            border-top-color: #fff;
+            border-radius: 50%;
+            animation: spin 0.6s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .toast {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 10px 24px;
+            border-radius: 6px;
+            font-size: 14px;
+            z-index: 1000;
+            opacity: 0;
+            transition: opacity 0.3s;
+            pointer-events: none;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+        }
+        .toast.show { opacity: 1; }
+        .toast.success { background: var(--success); color: #fff; }
+        .toast.error { background: var(--error); color: #fff; }
+        .footer {
+            padding: 24px 16px;
+            color: var(--text-dim);
+            font-size: 12px;
+            text-align: center;
+            background: var(--bg);
+        }
+        .footer a { color: var(--accent); text-decoration: none; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>百度网盘 Token 获取工具</h1>
+        <p>自托管版 · 填入你自己的百度开放平台应用参数 · 数据仅存于浏览器本地</p>
+    </div>
+
+    <!-- 步骤 1: 配置 -->
+    <div class="section">
+        <div class="section-title">应用配置</div>
+
+        <div class="step-hint">
+            <span class="step-num">1</span> 前往 <a href="https://pan.baidu.com/union/console/applist" target="_blank">百度开放平台</a> 创建应用 → 获取 AppKey + SecretKey<br>
+            <span class="step-num">2</span> 在应用「安全设置」中填入下方回调地址<br>
+            <span class="step-num">3</span> 点击「获取 Token」跳转授权
+        </div>
+
+        <div class="callback-box">
+            <strong>回调地址（复制到百度开放平台安全设置）：</strong>
+            <div class="callback-url-text">
+                <span id="callbackUrl">加载中...</span>
+                <button class="copy-small" onclick="copyText(document.getElementById('callbackUrl').textContent, this)">复制</button>
+            </div>
+        </div>
+
+        <div class="mode-tabs">
+            <div class="mode-tab active" onclick="switchMode('verify')">验证登录（推荐）</div>
+            <div class="mode-tab" onclick="switchMode('oob')">OOB 手动登录</div>
+        </div>
+
+        <div class="checkbox-group" id="serverParamsGroup">
+            <input type="checkbox" id="useServerParams" onchange="toggleServerParams()">
+            <label for="useServerParams">
+                使用服务器预设参数
+                <span class="hint">（仅当部署者已配置时可用，否则填写你自己的参数）</span>
+            </label>
+        </div>
+
+        <div id="customParams">
+            <div class="form-group">
+                <label>AppKey（Client ID）</label>
+                <input type="text" id="clientKey" placeholder="在百度开放平台应用详情页获取">
+            </div>
+            <div class="form-group">
+                <label>SecretKey（Client Secret）</label>
+                <input type="text" id="secretKey" placeholder="在百度开放平台应用详情页获取">
+            </div>
+        </div>
+
+        <button class="btn btn-primary" id="getTokenBtn" onclick="getToken()">
+            获取 Token
+        </button>
+    </div>
+
+    <!-- OOB 模式 -->
+    <div class="section oob-section" id="oobSection">
+        <div class="section-title">OOB 授权码</div>
+        <div class="step-hint" style="margin-top:0; margin-bottom: 12px;">
+            点击获取 Token 后，在新窗口完成百度授权，页面会显示一个授权码，复制到下方。
+        </div>
+        <div class="form-group">
+            <label>授权码</label>
+            <input type="text" id="oobCode" placeholder="百度授权页面显示的授权码">
+        </div>
+        <button class="btn btn-primary" onclick="submitOOB()">提交授权码</button>
+    </div>
+
+    <!-- 结果区 -->
+    <div class="section" id="resultArea" style="display:none;">
+        <div class="section-title">Token 结果</div>
+
+        <div class="result-item">
+            <label>
+                <span>Access Token</span>
+                <button class="copy-btn" onclick="copyText(document.getElementById('accessToken').value, this)">复制</button>
+            </label>
+            <input type="text" id="accessToken" readonly>
+        </div>
+
+        <div class="result-item">
+            <label>
+                <span>Refresh Token（填入 OpenList/AList 用）</span>
+                <button class="copy-btn" onclick="copyText(document.getElementById('refreshToken').value, this)">复制</button>
+            </label>
+            <input type="text" id="refreshToken" readonly>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="section-title" style="font-size:14px;">刷新 Token</div>
+        <div class="form-group">
+            <label>Refresh Token</label>
+            <input type="text" id="refreshInput" placeholder="输入 refresh_token">
+        </div>
+        <div class="form-group">
+            <label>AppKey</label>
+            <input type="text" id="renewClientKey" placeholder="填写对应的 AppKey">
+        </div>
+        <div class="form-group">
+            <label>SecretKey</label>
+            <input type="text" id="renewSecretKey" placeholder="填写对应的 SecretKey">
+        </div>
+        <button class="btn btn-secondary" onclick="renewToken()">
+            刷新 Token
+        </button>
+
+        <div id="renewResult" style="display:none; margin-top:16px;">
+            <div class="result-item">
+                <label><span>新 Access Token</span><button class="copy-btn" onclick="copyText(document.getElementById('newAccessToken').value, this)">复制</button></label>
+                <input type="text" id="newAccessToken" readonly>
+            </div>
+            <div class="result-item">
+                <label><span>新 Refresh Token</span><button class="copy-btn" onclick="copyText(document.getElementById('newRefreshToken').value, this)">复制</button></label>
+                <input type="text" id="newRefreshToken" readonly>
+            </div>
+        </div>
+    </div>
+
+    <!-- 错误区 -->
+    <div class="section" id="errorArea" style="display:none; background: #fce8e6;">
+        <div class="section-title" style="color: var(--error);">授权失败</div>
+        <p id="errorMsg" style="white-space: pre-line; font-size: 14px; line-height: 1.8; color: var(--error);"></p>
+    </div>
+
+    <div class="footer">
+        数据仅存于浏览器本地 · 
+        <a href="https://github.com/OpenListTeam/OpenList-APIPages" target="_blank">参考 OpenList</a>
+    </div>
+
+    <div class="toast" id="toast"></div>
+
+    <script>
+        const API_BASE = window.location.origin;
+        let currentMode = 'verify';
+
+        // ========== 初始化 ==========
+        window.addEventListener('load', async () => {
+            restoreFormState();
+            try {
+                const resp = await fetch(API_BASE + '/api/callback-url');
+                const data = await resp.json();
+                document.getElementById('callbackUrl').textContent = data.callback_url || API_BASE + '/baiduyun/callback';
+            } catch (e) {
+                document.getElementById('callbackUrl').textContent = API_BASE + '/baiduyun/callback';
+            }
+            parseCallbackHash();
+        });
+
+        // ========== 解析回调 hash ==========
+        function parseCallbackHash() {
+            const hash = window.location.hash.substring(1);
+            if (!hash) return;
+            try {
+                const decoded = atob(hash);
+                const data = JSON.parse(decoded);
+
+                if (data.message_err) {
+                    showError(data.message_err);
+                    return;
+                }
+
+                if (data.refresh_token || data.access_token) {
+                    document.getElementById('accessToken').value = data.access_token || '';
+                    document.getElementById('refreshToken').value = data.refresh_token || '';
+                    document.getElementById('refreshInput').value = data.refresh_token || '';
+                    document.getElementById('renewClientKey').value = data.client_key || '';
+                    document.getElementById('renewSecretKey').value = data.secret_key || '';
+                    document.getElementById('resultArea').style.display = '';
+
+                    if (data.access_token) localStorage.setItem('baidu_access_token', data.access_token);
+                    if (data.refresh_token) localStorage.setItem('baidu_refresh_token', data.refresh_token);
+                    if (data.client_key) localStorage.setItem('baidu_client_key', data.client_key);
+                    if (data.secret_key) localStorage.setItem('baidu_secret_key', data.secret_key);
+
+                    showToast('Token 获取成功！', 'success');
+                }
+                history.replaceState(null, '', window.location.pathname);
+            } catch (e) {
+                console.error('解析回调数据失败:', e);
+            }
+        }
+
+        // ========== 切换模式 ==========
+        function switchMode(mode) {
+            currentMode = mode;
+            document.querySelectorAll('.mode-tab').forEach((tab, i) => {
+                tab.classList.toggle('active', (i === 0 && mode === 'verify') || (i === 1 && mode === 'oob'));
+            });
+            document.getElementById('oobSection').classList.toggle('show', mode === 'oob');
+            saveFormState();
+        }
+
+        function toggleServerParams() {
+            const checked = document.getElementById('useServerParams').checked;
+            document.getElementById('customParams').style.display = checked ? 'none' : 'block';
+            saveFormState();
+        }
+
+        // ========== localStorage 持久化 ==========
+        function saveFormState() {
+            const state = {
+                client_key: document.getElementById('clientKey').value,
+                secret_key: document.getElementById('secretKey').value,
+                use_server: document.getElementById('useServerParams').checked,
+                mode: currentMode,
+            };
+            localStorage.setItem('baidu_form_state', JSON.stringify(state));
+        }
+
+        function restoreFormState() {
+            try {
+                const raw = localStorage.getItem('baidu_form_state');
+                if (!raw) return;
+                const state = JSON.parse(raw);
+                if (state.client_key) document.getElementById('clientKey').value = state.client_key;
+                if (state.secret_key) document.getElementById('secretKey').value = state.secret_key;
+                if (state.use_server) {
+                    document.getElementById('useServerParams').checked = true;
+                    document.getElementById('customParams').style.display = 'none';
+                }
+                if (state.mode === 'oob') switchMode('oob');
+
+                const savedRefresh = localStorage.getItem('baidu_refresh_token');
+                const savedClientKey = localStorage.getItem('baidu_client_key');
+                const savedSecretKey = localStorage.getItem('baidu_secret_key');
+                if (savedRefresh) document.getElementById('refreshInput').value = savedRefresh;
+                if (savedClientKey) document.getElementById('renewClientKey').value = savedClientKey;
+                if (savedSecretKey) document.getElementById('renewSecretKey').value = savedSecretKey;
+            } catch (e) {
+                console.error('恢复表单状态失败:', e);
+            }
+        }
+
+        document.addEventListener('input', (e) => {
+            if (['clientKey', 'secretKey'].includes(e.target.id)) {
+                saveFormState();
+            }
+        });
+
+        // ========== 获取 Token ==========
+        async function getToken() {
+            const useServer = document.getElementById('useServerParams').checked;
+            const clientKey = document.getElementById('clientKey').value.trim();
+            const secretKey = document.getElementById('secretKey').value.trim();
+
+            const params = new URLSearchParams({
+                server_use: useServer ? 'true' : 'false',
+                driver_txt: currentMode === 'oob' ? 'baiduyun_ob' : 'baiduyun_go',
+            });
+
+            if (!useServer) {
+                if (!clientKey || !secretKey) {
+                    showToast('请填写 AppKey 和 SecretKey', 'error');
+                    return;
+                }
+                params.set('client_key', clientKey);
+                params.set('secret_key', secretKey);
+            }
+
+            const btn = document.getElementById('getTokenBtn');
+            btn.disabled = true;
+            btn.innerHTML = '<span class="loading"></span> 跳转授权中...';
+
+            try {
+                const resp = await fetch(API_BASE + '/baiduyun/requests?' + params.toString());
+                const data = await resp.json();
+
+                if (data.text && data.text.startsWith('http')) {
+                    if (currentMode === 'oob') {
+                        window.open(data.text, '_blank');
+                        showToast('请在新窗口完成授权后，复制授权码到下方', 'success');
+                    } else {
+                        window.location.href = data.text;
+                    }
+                } else {
+                    showToast('请求失败: ' + (data.text || '未知错误'), 'error');
+                }
+            } catch (e) {
+                showToast('网络错误: ' + e.message, 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '获取 Token';
+            }
+        }
+
+        // ========== OOB 提交 ==========
+        async function submitOOB() {
+            const code = document.getElementById('oobCode').value.trim();
+            if (!code) { showToast('请输入授权码', 'error'); return; }
+
+            const useServer = document.getElementById('useServerParams').checked;
+            const clientKey = document.getElementById('clientKey').value.trim();
+            const secretKey = document.getElementById('secretKey').value.trim();
+
+            const params = new URLSearchParams({
+                code: code,
+                server_oob: 'true',
+                grant_type: 'authorization_code',
+            });
+
+            if (!useServer && clientKey && secretKey) {
+                params.set('client_key', clientKey);
+                params.set('secret_key', secretKey);
+            }
+
+            window.location.href = API_BASE + '/baiduyun/callback?' + params.toString();
+        }
+
+        // ========== 刷新 Token ==========
+        async function renewToken() {
+            const refreshToken = document.getElementById('refreshInput').value.trim();
+            const clientKey = document.getElementById('renewClientKey').value.trim();
+            const secretKey = document.getElementById('renewSecretKey').value.trim();
+
+            if (!refreshToken) { showToast('请输入 Refresh Token', 'error'); return; }
+            if (!clientKey) { showToast('请输入 AppKey', 'error'); return; }
+
+            const params = new URLSearchParams({
+                refresh_ui: refreshToken,
+                server_use: 'false',
+                client_key: clientKey,
+                secret_key: secretKey || '',
+                driver_txt: 'baiduyun_go',
+            });
+
+            try {
+                const resp = await fetch(API_BASE + '/baiduyun/renewapi?' + params.toString());
+                const data = await resp.json();
+
+                if (data.refresh_token || data.access_token) {
+                    document.getElementById('newAccessToken').value = data.access_token || '';
+                    document.getElementById('newRefreshToken').value = data.refresh_token || '';
+                    document.getElementById('renewResult').style.display = '';
+                    showToast('Token 刷新成功！', 'success');
+                } else {
+                    showToast('刷新失败: ' + (data.text || '未知错误'), 'error');
+                }
+            } catch (e) {
+                showToast('网络错误: ' + e.message, 'error');
+            }
+        }
+
+        // ========== 复制 ==========
+        function copyText(text, btn) {
+            navigator.clipboard.writeText(text).then(() => {
+                const orig = btn.textContent;
+                btn.textContent = '已复制';
+                setTimeout(() => btn.textContent = orig, 1500);
+            }).catch(() => {
+                showToast('复制失败', 'error');
+            });
+        }
+
+        // ========== 错误/提示 ==========
+        function showError(msg) {
+            document.getElementById('errorArea').style.display = '';
+            document.getElementById('errorMsg').textContent = msg;
+        }
+
+        function showToast(msg, type) {
+            const toast = document.getElementById('toast');
+            toast.textContent = msg;
+            toast.className = 'toast ' + type + ' show';
+            setTimeout(() => { toast.className = 'toast'; }, 3000);
+        }
+    </script>
+</body>
+</html>

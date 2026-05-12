@@ -1,0 +1,11 @@
+5tkZZi/
+PYPI_CREDENTIALS.md
+dist/
+__pycache__/
+*.egg-info/
+*.log
+.git/
+.github/
+.gitattributes
+unzip.log
+gofile_dl.py

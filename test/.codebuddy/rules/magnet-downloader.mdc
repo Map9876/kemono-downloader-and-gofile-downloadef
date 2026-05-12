@@ -1,0 +1,19 @@
+---
+description: Rule for using the magnet-downloader skill to download torrents and magnet links via Docker
+alwaysApply: false
+enabled: true
+updatedAt: 2026-03-31T01:31:59.968Z
+provider: 
+---
+
+When user requests to download torrent/magnet links, use the magnet-downloader skill.
+
+Skill location: `/workspace/.codebuddy/skills/magnet-downloader/SKILL.md`
+
+Quick commands from skill:
+- Download torrent: Copy torrent to /workspace/downloads, then run docker aria2c command
+- Download magnet: Run docker aria2c command with magnet link
+- View progress: `docker logs -f aria2_downloader`
+- Stop download: `docker stop aria2_downloader`
+
+Follow the complete workflow in SKILL.md for step-by-step instructions.

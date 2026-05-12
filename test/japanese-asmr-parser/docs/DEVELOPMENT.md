@@ -1,0 +1,699 @@
+# japanese-asmr-parser 开发文档
+
+> 本文档是完整的项目开发记录，包含从零安装、使用指南、技术架构、问题排查和未来规划。
+> 旨在让新的 AI 对话可以无缝接续开发。
+
+---
+
+## 目录
+
+1. [项目概览](#1-项目概览)
+2. [从零安装流程](#2-从零安装流程)
+3. [使用指南](#3-使用指南)
+4. [项目架构](#4-项目架构)
+5. [关键技术细节](#5-关键技术细节)
+6. [问题排查](#6-问题排查)
+7. [母项目集成](#7-母项目集成)
+8. [未来规划](#8-未来规划)
+9. [用户需求记录（一字不落）](#9-用户需求记录一字不落)
+
+---
+
+## 1. 项目概览
+
+### 两个子项目的关系
+
+```
+/workspace/test/
+├── japanese-asmr-parser/     # 子项目1：japaneseasmr.com 页面解析 + 音频下载
+│   └── downloads/            # 下载的音频文件存放处
+└── asmr/                     # 子项目2：DLSite 元数据获取 + AI 章节提取 + 音频分割
+    └── pipeline.py           # 母项目入口，整合两个子项目
+```
+
+**japanese-asmr-parser** 负责：
+- 解析 japaneseasmr.com 页面，提取 RJ 号、标题、音频 URL、封面图
+- 绕过 Cloudflare JS Challenge（FlareSolverr）
+- 提取页面内章节时间戳（`td.chapter_list.start_time` / `td.chapter_list.chapter_title`）
+- 使用 N_m3u8DL-RE 高速下载 HLS 流（~5.6 MB/s）
+- 按章节分割音频为 MP3
+
+**asmr** 负责：
+- 从 DLSite 获取作品元数据（标题、社团、声优、标签、简介）
+- AI 提取简介中的章节时长（OpenRouter API）
+- 正则提取作为降级方案
+- ffmpeg 音频分割
+
+**pipeline.py** 整合流程：下载音频 → DLSite 元数据 → AI 提取章节 → 分割
+
+### 速度对比
+
+| 方案 | 速度 | 300MB 预估时间 |
+|------|------|---------------|
+| **N_m3u8DL-RE** | **5.60 MB/s** | **~54s** |
+| curl | 3.39 MB/s | ~88s |
+| httpx 并行 (16线程) | 0.45 MB/s | ~11min |
+| yt-dlp | 0.15 MB/s | ~33min |
+
+---
+
+## 2. 从零安装流程
+
+### 2.1 系统依赖
+
+```bash
+# Ubuntu/Debian
+sudo apt-get update
+sudo apt-get install -y python3 python3-pip ffmpeg
+
+# ffmpeg 用于音频分割和视频渲染
+ffmpeg -version  # 验证安装
+```
+
+### 2.2 安装 uv（Python 包管理器，推荐）
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source ~/.bashrc  # 或 ~/.zshrc
+uv --version
+```
+
+### 2.3 安装 japanese-asmr-parser
+
+```bash
+cd /workspace/test/japanese-asmr-parser
+
+# 使用 uv 安装依赖（推荐）
+uv pip install -e .
+
+# 或使用 pip
+pip install -e .
+
+# 依赖列表：
+# httpx, beautifulsoup4, click
+```
+
+如果项目没有 `setup.py` / `pyproject.toml` 的依赖声明，手动安装：
+
+```bash
+uv pip install httpx beautifulsoup4 click
+```
+
+### 2.4 安装 N_m3u8DL-RE（HLS 高速下载器）
+
+**方式一：自动安装（推荐）**
+
+首次下载 HLS 流时会自动检测并安装。也可以手动触发：
+
+```bash
+cd /workspace/test/japanese-asmr-parser
+uv run python -m japanese_asmr setup
+# 或强制更新
+uv run python -m japanese_asmr setup --force
+```
+
+自动安装流程：
+1. 检测当前平台（Linux/macOS/Windows + x64/arm64）
+2. 从 GitHub API 获取最新 release
+3. 下载对应平台的二进制包（~18MB）
+4. 解压到项目 `bin/` 目录
+5. 设置可执行权限
+
+**方式二：手动安装**
+
+```bash
+# 从 https://github.com/nilaoda/N_m3u8DL-RE/releases 下载对应平台版本
+mkdir -p /workspace/test/japanese-asmr-parser/bin
+# 解压后将二进制放到 bin/ 目录
+chmod +x bin/N_m3u8DL-RE
+```
+
+**⚠️ 重要：libicu 依赖问题**
+
+N_m3u8DL-RE 是 .NET 应用，在某些 Linux 环境下会报 libicu 缺失错误。项目中已通过环境变量解决：
+
+```python
+env = {**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
+subprocess.run(cmd, env=env)
+```
+
+如果手动运行 N_m3u8DL-RE，需要设置：
+
+```bash
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+```
+
+### 2.5 安装 FlareSolverr（Cloudflare 绕过）
+
+japaneseasmr.com 使用 Cloudflare JS Challenge，直接请求会返回 403。FlareSolverr 是解决方案。
+
+```bash
+# 安装 Docker（如果未安装）
+curl -fsSL https://get.docker.com | sh
+sudo systemctl start docker
+
+# 运行 FlareSolverr 容器
+docker run -d \
+  --name flaresolverr \
+  -p 8191:8191 \
+  -e LOG_LEVEL=info \
+  --restart unless-stopped \
+  ghcr.io/flaresolverr/flaresolverr:latest
+
+# 验证运行
+curl http://localhost:8191/health
+# 应返回 {"status":"ok"}
+```
+
+**工作原理：**
+1. `parser.py` 先尝试直接 httpx 请求
+2. 如果返回 403/Cloudflare challenge，自动回退到 FlareSolverr
+3. FlareSolverr 内部运行无头浏览器，等待 JS Challenge 完成
+4. 返回完整的 HTML 内容
+
+**尝试过但失败的方案：**
+- curl_cffi — 无法绕过 Cloudflare JS Challenge
+- cloudscraper — 无法绕过 Cloudflare JS Challenge
+- 只有 FlareSolverr（真实浏览器渲染）可以成功
+
+### 2.6 安装 asmr 子项目
+
+```bash
+cd /workspace/test/asmr
+pip install -r requirements.txt
+# 依赖：requests, lxml
+```
+
+---
+
+## 3. 使用指南
+
+### 3.1 japanese-asmr-parser CLI
+
+```bash
+cd /workspace/test/japanese-asmr-parser
+
+# 查看页面信息（不下载）
+uv run python -m japanese_asmr info https://japaneseasmr.com/145442/
+
+# 提取 RJ 号
+uv run python -m japanese_asmr rj https://japaneseasmr.com/145442/
+
+# 下载音频（默认渲染视频）
+uv run python -m japanese_asmr download https://japaneseasmr.com/145442/
+
+# 仅下载音频（不渲染视频）
+uv run python -m japanese_asmr download https://japaneseasmr.com/145442/ --no-video
+
+# 下载 + 按章节分割一步到位
+uv run python -m japanese_asmr download https://japaneseasmr.com/145442/ --split
+
+# 指定输出目录
+uv run python -m japanese_asmr download https://japaneseasmr.com/145442/ -o ./my_output
+
+# 对已下载文件按章节分割
+uv run python -m japanese_asmr split downloads/RJ01609913.m4a https://japaneseasmr.com/145442/
+
+# 仅下载封面图
+uv run python -m japanese_asmr download https://japaneseasmr.com/145442/ --image-only
+
+# 手动安装/更新 N_m3u8DL-RE
+uv run python -m japanese_asmr setup
+uv run python -m japanese_asmr setup --force
+
+# 启用调试日志
+uv run python -m japanese_asmr -v info https://japaneseasmr.com/145442/
+```
+
+### 3.2 Python API
+
+```python
+from japanese_asmr.parser import parse_page, _time_to_seconds
+from japanese_asmr.downloader import download_audio, download_audio_files, sanitize_filename
+
+# 解析页面
+page = parse_page("https://japaneseasmr.com/145442/")
+print(page.title)        # 标题
+print(page.rj_number)    # RJ 编号，如 "RJ01609913"
+print(page.audio_urls)   # 音频链接列表（m3u8/mp3）
+print(page.image_url)    # 封面图 URL
+print(page.chapters)     # 章节列表 [Chapter(title, start_time, start_seconds)]
+
+# 下载音频
+download_audio(page.audio_urls[0], "output.m4a")
+
+# 批量下载
+download_audio_files(page.audio_urls, "./downloads", prefix=sanitize_filename(page.title))
+```
+
+### 3.3 FlareSolverr 直接调用
+
+```python
+import httpx
+from bs4 import BeautifulSoup
+
+r = httpx.post('http://localhost:8191/v1', json={
+    'cmd': 'request.get',
+    'url': 'https://japaneseasmr.com/145442/',
+    'maxTimeout': 60000
+}, timeout=120)
+
+data = r.json()
+html = data.get('solution', {}).get('response', '')
+```
+
+### 3.4 母项目 pipeline.py
+
+```bash
+cd /workspace/test/asmr
+
+# 完整流程：下载 + DLSite元数据 + AI章节提取 + 分割
+python pipeline.py https://japaneseasmr.com/145442/
+
+# 指定 RJ 号
+python pipeline.py RJ01609913
+
+# 指定 AI API Key
+python pipeline.py https://japaneseasmr.com/145442/ --api-key YOUR_KEY
+```
+
+### 3.5 下载文件命名规则
+
+- HLS 流：`{标题}.0.m4a`、`{标题}.1.m4a`...
+- 直接 mp3：`{标题}.0.mp3`
+- 章节分割：`{章节标题}.mp3`，输出到 `{标题}/` 子文件夹
+- RJ 号从页面标题或正文中自动提取
+
+---
+
+## 4. 项目架构
+
+### 4.1 japanese-asmr-parser 目录结构
+
+```
+japanese-asmr-parser/
+├── bin/
+│   └── N_m3u8DL-RE          # 自动下载的 HLS 高速下载器
+├── docs/
+│   └── DEV_LOG.md            # 开发日志（前期）
+├── downloads/                # 默认下载目录
+├── src/japanese_asmr/
+│   ├── __init__.py
+│   ├── parser.py             # 页面解析（httpx + BeautifulSoup4）
+│   ├── downloader.py         # 下载器（N_m3u8DL-RE 优先，Python 回退）
+│   ├── bootstrap.py          # 跨平台自动安装 N_m3u8DL-RE
+│   ├── cli.py                # Click CLI（info/rj/download/split/setup）
+│   └── exceptions.py         # 自定义异常
+├── pyproject.toml
+└── readme.md
+```
+
+### 4.2 asmr 目录结构
+
+```
+asmr/
+├── __init__.py
+├── main.py                   # ASMR Toolkit 主流程入口
+├── dlsite.py                 # DLSite 元数据抓取（HTML + JSON API）
+├── duration_parser.py        # AI 章节提取 & 翻译模块
+├── audio_splitter.py         # MP3/M4A 分割模块
+├── rj_extractor.py           # RJ 号提取器
+├── pipeline.py               # 母项目入口（整合两个子项目）
+├── requirements.txt
+├── test_flow.py              # 测试流程
+├── test_modules.py           # 模块测试
+├── AsmrUtils/                # 参考项目
+└── kikoeru-express/          # 参考项目
+```
+
+### 4.3 核心数据结构
+
+```python
+# parser.py
+@dataclass
+class Chapter:
+    title: str           # 章节标题
+    start_time: str      # 起始时间 "00:13:29"
+    start_seconds: float # 起始秒数 809.0
+
+@dataclass
+class AsmrPage:
+    url: str
+    title: str
+    rj_number: Optional[str]
+    audio_urls: list[str]
+    image_url: Optional[str]
+    description: str = ""
+    chapters: list[Chapter] = field(default_factory=list)
+```
+
+### 4.4 页面解析策略
+
+**音频提取（仅主播放器，过滤广告）：**
+
+1. `.cleanPlayer source` — 主视频播放器的 source 标签（HLS m3u8 或直接媒体）
+2. `.audio_main source` — 音频播放器的 source 标签
+3. `.cleanPlayer audio[src], .cleanPlayer video[src]` — 直接 src 属性
+4. 正则扫描原始 HTML 中的 m3u8/mp3/m4a URL（降级方案）
+5. `<a>` 链接到音频文件（最终降级）
+
+**过滤规则：**
+- 跳过 `blob:` URL（JS 播放器生成的临时 URL）
+- 不提取广告容器（`.video-thumb-wrapper`、`.exo-native-widget-item`、`.abVRI0ae`、`.exo_wrapper`）
+
+**章节提取：**
+
+从 `td.chapter_list.start_time` / `td.chapter_list.chapter_title` 表格结构提取：
+```python
+for td_time in soup.select("td.chapter_list.start_time"):
+    time_text = td_time.get_text(strip=True)
+    row = td_time.parent
+    title_td = row.select_one("td.chapter_list.chapter_title")
+    ch_title = title_td.get_text(strip=True)
+```
+
+**封面图提取策略（优先级从高到低）：**
+
+1. `img.fotorama__img` 画廊（倒数第二张通常是主封面）
+2. `img.lazy` 懒加载图片（过滤 logo/avatar）
+3. `meta[property="og:image"]` meta 标签
+
+### 4.5 下载决策树
+
+```
+download_audio(url, dest)
+  │
+  ├── url 以 .m3u8 结尾？─── 否 ──→ download_file() [httpx 流式, ~3 MB/s]
+  │
+  └── 是 ──→ download_hls()
+              │
+              ├── 找到 N_m3u8DL-RE？─── 是 ──→ _download_hls_nm3u8dl() [~5.6 MB/s]
+              │                                ├── bin/ 目录
+              │                                ├── 系统 PATH
+              │                                └── 自动下载安装
+              │
+              └── 未找到 ──→ _download_hls_python() [~0.45 MB/s]
+                              ├── 16线程 httpx 并行分段
+                              └── ffmpeg concat 合并
+```
+
+---
+
+## 5. 关键技术细节
+
+### 5.1 Cloudflare 绕过
+
+**问题**：japaneseasmr.com 使用 Cloudflare JS Challenge，直接 HTTP 请求返回 403。
+
+**解决方案**：FlareSolverr（Docker 容器，运行无头浏览器）
+
+```python
+# parser.py 中的实现
+def _fetch_via_flaresolverr(url: str, timeout: float = 60.0) -> str:
+    r = httpx.post("http://localhost:8191/v1", json={
+        "cmd": "request.get",
+        "url": url,
+        "maxTimeout": int(timeout * 1000),
+    }, timeout=timeout + 30)
+    data = r.json()
+    if data.get("status") == "ok":
+        return data["solution"]["response"]
+    return ""
+```
+
+**降级策略**：先尝试直接请求，失败后回退到 FlareSolverr。
+
+### 5.2 N_m3u8DL-RE 自动安装
+
+**问题**：首次下载时 N_m3u8DL-RE 不存在，为什么？
+
+**原因**：项目采用"懒加载"策略——N_m3u8DL-RE 不随 pip 包安装，而是在首次需要时自动从 GitHub 下载。这样做是因为：
+1. N_m3u8DL-RE 是平台相关的二进制文件（Linux/macOS/Windows × x64/arm64）
+2. 18MB 的体积不适合打包进 Python 包
+3. 用户可能已经有系统安装的版本
+
+**安装流程**（`bootstrap.py`）：
+1. `get_nm3u8dl_path()` 检查 `bin/N_m3u8DL-RE` 是否存在
+2. `shutil.which("N_m3u8DL-RE")` 检查系统 PATH
+3. 如果都没有，调用 `ensure_nm3u8dl()` 从 GitHub 下载
+4. 下载后设置可执行权限
+
+### 5.3 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+
+**问题**：N_m3u8DL-RE 是 .NET 应用，在缺少 libicu 的 Linux 环境下报错。
+
+**解决**：在 subprocess 中设置环境变量：
+
+```python
+env = {**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
+subprocess.run(cmd, env=env)
+```
+
+这会让 .NET 使用内置的全球化数据而非系统 libicu，牺牲部分 locale 功能但保证运行。
+
+### 5.4 音频分割（按章节）
+
+**japanese-asmr-parser 内置方案**（从页面提取章节）：
+
+```python
+# cli.py 中的 split_by_chapters()
+# 使用 ffmpeg 切割，输出为 MP3（VBR ~190kbps）
+cmd = [
+    "ffmpeg", "-y",
+    "-i", input_file,
+    "-ss", str(start),
+    "-t", str(duration),
+    "-acodec", "libmp3lame", "-q:a", "2",
+    "-avoid_negative_ts", "make_zero",
+    filepath,
+]
+```
+
+**asmr 项目方案**（从 DLSite 简介提取章节）：
+
+```python
+# audio_splitter.py 中的 split_mp3()
+# 使用 ffmpeg -acodec copy（无重编码，更快）
+cmd = [
+    "ffmpeg", "-y",
+    "-i", input_file,
+    "-ss", str(start),
+    "-t", str(duration),
+    "-acodec", "copy",
+    "-avoid_negative_ts", "make_zero",
+    output_file,
+]
+```
+
+### 5.5 DLSite 代理
+
+dlsite.py 使用代理前缀来访问 DLSite：
+
+```python
+DLSITE_PROXY_PREFIX = "https://dlsite-china.map987.dpdns.org/"
+```
+
+如果 DLSite 无法直连，会自动拼接代理前缀。
+
+---
+
+## 6. 问题排查
+
+### 6.1 Cloudflare 403 错误
+
+```
+httpx.HTTPStatusError: 403 Forbidden
+```
+
+**解决**：确保 FlareSolverr 正在运行：
+
+```bash
+docker ps | grep flaresolverr
+# 如果没运行：
+docker start flaresolverr
+# 或重新创建：
+docker run -d --name flaresolverr -p 8191:8191 --restart unless-stopped ghcr.io/flaresolverr/flaresolverr:latest
+```
+
+### 6.2 N_m3u8DL-RE 找不到 / libicu 错误
+
+```
+Fatal error. System.TypeInitializationException: The type initializer for 'System.Globalization.CultureInfo' threw an exception.
+```
+
+**解决**：设置环境变量 `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`。项目中已内置此设置。
+
+### 6.3 ffmpeg 未安装
+
+```
+FileNotFoundError: ffmpeg not found
+```
+
+**解决**：
+
+```bash
+sudo apt-get install -y ffmpeg
+```
+
+### 6.4 下载到广告音频
+
+**原因**：页面 HTML 中包含广告容器的 `<source>` 标签。
+
+**解决**：项目已改为仅从 `.cleanPlayer` 和 `.audio_main` 提取音频，过滤 `blob:` URL。
+
+### 6.5 DLSite 无法访问
+
+**解决**：配置代理前缀（`dlsite.py` 中的 `DLSITE_PROXY_PREFIX`），或使用 VPN。
+
+---
+
+## 7. 母项目集成
+
+### 7.1 pipeline.py 工作流程
+
+```python
+# pipeline.py 完整流程
+def main():
+    # Step 1: 从 japaneseasmr.com 下载音频
+    downloaded, rj, page = download_audio(url, audio_dir)
+
+    # Step 2: 从 DLSite 获取元数据
+    meta = fetch_metadata(rj)
+
+    # Step 3: AI 提取章节时长
+    chapters_data = extract_chapters(description, api_key=api_key, model=model)
+
+    # Step 4: 按章节分割音频
+    split_mp3(audio_file, durations, output_dir)
+```
+
+### 7.2 两种章节来源
+
+| 来源 | 实现位置 | 数据格式 | 可靠性 |
+|------|---------|---------|--------|
+| japaneseasmr.com 页面 | `parser.py` 的 `Chapter` | `start_time` + `title` | 高（页面内置） |
+| DLSite 简介 + AI | `duration_parser.py` | `duration` + `title` | 中（依赖 AI 解析） |
+
+japanese-asmr-parser 的 `--split` 使用页面内置章节；pipeline.py 使用 DLSite + AI 提取。
+
+---
+
+## 8. 未来规划
+
+### 8.1 Web 智能分割界面
+
+**目标**：搭建一个 Web 界面，流程如下：
+
+1. **自动扫描**：扫描 `/workspace/test/japanese-asmr-parser/downloads/` 下的音频文件
+2. **用户输入**：用户粘贴时长文本（或时长+标题），AI 提取后调用分割
+3. **输出规范**：分割到对应 RJ 号文件夹路径下
+4. **去重保护**：如果大音频已有子音频文件夹（说明已处理过），网页上不再允许处理
+
+### 8.2 元数据存储规范
+
+下载时顺带存储元数据到音频文件夹内：
+
+```json
+{
+  "rj_number": "RJ01609913",
+  "title": "搾精士さんのミルキングパーラー6",
+  "chapters": [
+    {"title": "章节1", "start_time": "00:00:00", "start_seconds": 0},
+    {"title": "章节2", "start_time": "00:13:29", "start_seconds": 809}
+  ]
+}
+```
+
+### 8.3 文件命名改进
+
+**当前**：`RJ01609913.m4a`（仅 RJ 号）
+
+**目标**：`RJ01609913_搾精士さんのミルキングパーラー6.m4a`（RJ号+标题）
+
+这样更直观，Web 界面也能同时显示 RJ 号和标题。
+
+### 8.4 多模块输入输出路径规范
+
+```
+/workspace/test/japanese-asmr-parser/downloads/
+├── RJ01609913_标题.m4a              # 大音频文件（下载产物）
+├── RJ01609913_标题.meta.json        # 元数据（标题+章节时长）
+└── RJ01609913_标题/                 # 分割后的子音频（如有则已处理过）
+    ├── 001_章节1.mp3
+    ├── 002_章节2.mp3
+    └── ...
+```
+
+**规则**：
+- 存在 `RJ号_标题/` 文件夹 = 已处理，Web 界面不再显示处理按钮
+- `.meta.json` 存储元数据，供 Web 界面读取
+- Web 界面显示 RJ 号 + 标题，更加可视化
+
+### 8.5 DLSite 网络问题的替代方案
+
+当前 `pipeline.py` 依赖 DLSite 获取元数据，但 DLSite 有网络问题不够灵活。
+
+**替代方案**：
+- Web 界面让用户直接粘贴时长文本
+- AI 从粘贴的文本中提取时长和标题
+- 不依赖 DLSite，更加灵活
+
+---
+
+## 9. 用户需求记录（一字不落）
+
+以下是从项目开始至今所有用户消息的完整记录。
+
+### 阶段一：japanese-asmr-parser 重构
+
+> 模型修改为 xiaomi/mimo-v2-omni，然后就是git clone https://github.com/Map9876/japanese-asmr-parser 这个是网页解析到rj号然后下载mp3的项目，优化重构它
+
+> 继续
+
+> 下载这个 https://japaneseasmr.com/142155/的mp3音频观察下载速度
+
+> 很好很好非常好问题是我需要下载
+
+> 很好问题是我需要下载的是我给出的那个大的m3u8
+
+> 直接使用开源项目yt-dlp m3u8dl-re等等进行啊问题是这些能有之前测试的httpx以及curl实现的3mb速度吗，开源项目能融合已有方法吗，当然如果直接就有相同速度那么直接使用即可
+
+> 测试m3u8dl-re下载这m3u8的速度还是最好我需要3mb速度，要不然改语言
+
+> 很好非常好，把我所有的从始至终说的话以及需求，一字不落写入文档，还有下载对比表格写入新文档，比如速度httpx，curl使用的模拟代码片段包含referer的等等。还有就是集成项目代码内需要会自动安装m3u8dl，根据系统平台也能相对应
+
+### 阶段二：百度下载脚本
+
+> 不要硬编码 bduss
+
+> 我说过的所有话一字不落从始至终写入文档
+
+> 敏感bttoken删除了吗
+
+### 阶段三：工作空间清理
+
+> /workspace/test删除这个的master分支
+
+> 删除.git文件夹
+
+> 查看该 /workspace/test文件夹MB大学
+
+> 删除 /workspace/test文件夹内除了 /workspace/test/japanese-asmr-parser 和 /workspace/test/asmr外的所有文件和文件夹，不包括.开头文件和文件夹
+
+> 重新查看大小
+
+> 需要（确认调查隐藏文件夹大小）
+
+> 需要（确认删除 .edgeone 28GB缓存）
+
+### 阶段四：japaneseasmr.com 下载 + Cloudflare 绕过
+
+> /workspace/test/japanese-asmr-parser下载 https://japaneseasmr.com/145442/
+
+> 只需要下载 m3u8那个域名即可啊，不需要全部都下载下载，为啥会都下载，是html解析定位不精确吗
+
+> https://cnb.cool/kfc60/test/-/git/raw/main/pipeline.py curl下载这个文件作为管线入口文件，先不用改代码，你了解就可以
+
+### 阶段五：当前需求（文档更新 + 未来规划）
+
+> 好的更新该项目文档 包括完整安装使用从零流程，包括你执行的python安装还有flare安装等等，后续咋安装，还有使用与更新技术报告，cd /workspace/test/japanese-asmr-parser && uv run python3 -c "..." 比如 # 下载 + 分割一步到位 japanese-asmr download https://japaneseasmr.com/145442/ --split # 对已下载文件分割 japanese-asmr split downloads/RJ01609913.m4a https://japaneseasmr.com/145442/ # 查看章节信息 japanese-asmr info https://japaneseasmr.com/145442/ 这种等等。还有就是m3u8dl会自己下载吗，为什么刚才一开始下载时候没有m3u8dl。需要包含完整思考上下文，因为当前ai对话快关闭了，我需要下一个ai可以做到等同于当前继续开发的效果。不写在 readme，写在dev文档，你可以看到 https://cnb.cool/kfc60/test/-/git/raw/main/pipeline.py其实是从dlsite网页html获取元数据包括时长，标题这俩文本，问题是该dlsite目前有网络问题所以不够灵活，我想的是我搭建一个web，复制其时间，或者时间＋标题，然后经由ai去提取后再调用分段代码，如果是这样的话那就需要一个多模块的输入输出文件路径规范，比如首先japaneseasmr下载的文件 ，比如 /workspace/test/japanese-asmr-parser/downloads/RJ01609913.m4a，那么asmr项目里的web智能扫描仪就会扫描这个路径下的音频文件，用户填写时长文本后再ai提取时长调用分割到对应rj号文件夹路径下，当然如果其大音频已经有子音频文件夹了，就可能是之前处理过或者经由japaneseasmr的时长数据切割过了，此时网页上就不能再处理了 ，japaneseasmr下载的文件也可以顺带一个元数据储存好，比如标题＋分段时长none 或者具体时长以及标题，比如储存在音频储存文件夹内，这样网页上音频既显示 rj号也显示标题更加可视化，或者下载的大文件音频直接就是rj号＋标题.m4a这样更加简单粗暴。这是后续想要实现的目标，还有就是你把之前我多次说过的关于这个总的项目的多次话一字不落也写入文档里包括这次

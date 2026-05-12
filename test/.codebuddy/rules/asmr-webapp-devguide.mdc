@@ -1,0 +1,650 @@
+---
+description: ASMR Toolkit Web App 完整重构开发指引 — 包含项目起源、所有需求、参考项目架构分析、积木式集成方案、插件化设计、6阶段开发路线、文件速查、环境信息。下一个 AI 阅读后可直接开始 Phase 1 开发。
+alwaysApply: false
+enabled: true
+updatedAt: 2026-03-29T13:39:32.037Z
+provider: 
+---
+
+# ASMR Toolkit Web App — 重构与开发指引
+
+> 本文档是项目的完整开发蓝图，供下一个 AI 阅读后基于当前上下文继续开发。
+> 包含：当前状态、所有需求、架构分析、集成策略、分阶段开发路线。
+
+---
+
+## 一、项目起源与演进
+
+### 原始需求（GitHub Copilot 对话）
+
+用户最初的需求：
+1. 参考 AsmrUtils (Python) 和 kikoeru-express (Node.js) 的 DLSite 元数据提取代码
+2. 实现独立模块函数：RJ号提取、DLSite元数据获取、AI章节时长提取、MP3分割
+3. 支持从任意文本中提取 RJ 号（连续无空格也能识别）
+4. 从 japaneseasmr.com 下载完整 MP3，AI 从简介提取时长后自动分割
+
+### 当前已实现（Python 版本）
+
+| 模块 | 文件 | 状态 |
+|------|------|------|
+| RJ号提取 | `asmr/rj_extractor.py` | ✅ 完成 |
+| DLsite元数据 | `asmr/dlsite.py` | ✅ 完成 |
+| AI章节提取+翻译 | `asmr/duration_parser.py` | ✅ 完成 |
+| 音频分割 | `asmr/audio_splitter.py` | ✅ 完成（支持mp3/m4a） |
+| HLS高速下载 | `japanese-asmr-parser/` | ✅ 完成（N_m3u8DL-RE 5.6MB/s） |
+| 页面解析 | `japanese-asmr-parser/src/japanese_asmr/parser.py` | ✅ 完成 |
+| 一键管线 | `asmr/pipeline.py` | ✅ 完成（URL→下载→元数据→AI→分割） |
+
+### 下载速度对比（已验证）
+
+| 方案 | 速度 | 备注 |
+|------|------|------|
+| N_m3u8DL-RE (C#/.NET) | **5.60 MB/s** | ✅ 已集成 |
+| curl (带Referer) | 3.39 MB/s | |
+| Python httpx 并行 | 0.45 MB/s | |
+| ffmpeg | 0.08 MB/s | |
+| yt-dlp | 0.15 MB/s | |
+
+---
+
+## 二、用户全部需求（一字不落）
+
+### 需求 1 — 参考项目研究
+> 找一些从dlsite获取asmr简介等数据信息的项目代码，比如 AsmrUtils 和 kikoeru-express，哪部分代码实现从dlsite获取内容，获取到具体哪些元数据
+
+### 需求 2 — 模块化功能
+> 给我分别完整代码可以独立作为模块函数使用，输入链接或者rj号或者直接给出任意文本，只要匹配到RJ同时RJ后有紧跟着6到8位纯数字那么这个就是rj号，以及用户从剪贴板中输入多个连续无空格的rj号或者链接都能正确提取
+
+### 需求 3 — AI提取+自动分割
+> 我后续将会把简介告诉ai，简介中有ASMR的每一节的时长，我拟定提示词让ai只输出纯数据json，提取出时长... 再从japaneseasmr.com中使用github上开源japaneseasmr下载项目下载整个拼在一起的mp3... 问ai从简介从提取到时间信息后，再自动对整个mp3进行分割为分段多个mp3
+
+### 需求 4 — N_m3u8DL-RE 速度测试
+> 测试m3u8dl-re下载这m3u8的速度还是最好我需要3mb速度，要不然改语言
+
+### 需求 5 — 文档+跨平台
+> 把我所有的从始至终说的话以及需求，一字不落写入文档，还有下载对比表格写入新文档，集成项目代码内需要会自动安装m3u8dl，根据系统平台也能相对应
+
+### 需求 6 — Git 管理
+> 删除我所git clone的所有项目的下面的.git文件夹
+> 创建main分支推送到main分支当前所有
+> submodule 转为普通文件推送到 cnb.cool
+
+### 需求 7 — 一键管线测试
+> 非常好现在集成，直接测试一键下载mp3到获取rj元数据简介到问ai获取到每段时长然后分割成多个mp3
+
+### 需求 8 — 测试命令归档
+> 麻烦把你自始至终测试运行的命令行 python -c 执行命令写入作为skills方便下一个ai进行测试运行
+
+### 需求 9 — Web App 版本（核心新需求，以下为原文）
+> 我还是单独想再构建一份web app的版本。kikoeru-express是后端，kikoeru-quasar是它前端的部分。我想的是能不能项目直接像积木那样完全拼接，就是说我的项目可以单独使用，也能在kikoeru前端像加一个侧边选项进而打开一样，添加了我这个项目的功能做到融合，又不会改变太多代码，桥梁代码倒是可以添加。当然我说的是之后创建的web app版本的我的项目，当然python也可以，我看了一下现在的流行项目autobangumi也是60%代码为python，剩下是vue和typescript
+
+### 需求 10 — Whisper + 翻译（基于 asmr-300.com 文件树）
+> asmr-300.com 本身就是用 kikoeru 前后端搭建的，它的 API 返回的就是文件树列表（文件夹/音频/文本），可以直接复用 kikoeru 前端的 WorkTree 组件进行展示（文件夹点击打开等）。拿到音频文件后直接对接 Whisper 获取日语 lrc/srt，然后再对接翻译 API，翻译完成后的字幕直接放置于同音频文件旁，网页可以直接查看。
+
+### 需求 11 — 模块化痛点
+> 每次我怎么想添加功能，都不能立刻使用到，需要调整半天整个项目代码，比如我单纯只复制几行多track01...track02...的标题我想要ai翻译的话，又不能立刻使用到
+
+### 需求 12 — 架构纠正（用户补充）
+> asmr-300.com 就是 kikoeru 搭建的，不是独立数据源。kikoeru-quasar 已经完美实现了文件夹/文件列表 UI，支持：文件夹点击打开、音频播放、右键菜单（添加队列/下载/AI翻译）。文件树结构为嵌套 JSON：type:"folder"（有 children）和 type:"audio"/"text"/"image"（叶子节点，有 mediaStreamUrl/mediaDownloadUrl）。后端 API 为 `GET /api/tracks/:id`，由 `filesystem/utils.js` 的 `toTree()` 函数构建。
+
+---
+
+## 三、参考项目架构分析
+
+### 3.1 kikoeru-express（后端）
+
+| 项目 | 详情 |
+|------|------|
+| 路径 | `/workspace/asmr/kikoeru-express/` |
+| 框架 | Express.js 4.17 |
+| 数据库 | SQLite3 via **Knex.js**（不是 Sequelize！） |
+| WebSocket | Socket.io 2.4（扫描器控制） |
+| 认证 | JWT + express-jwt |
+
+**路由注册模式**（`routes/index.js`）：
+```js
+router.use('/translate', require('./translate'))    // AI翻译任务
+router.use('/metadata', require('./metadata'))     // 作品元数据
+router.use('/media', require('./media'))           // 音频流/下载/封面/歌词
+// 新功能只需：创建 routes/xxx.js → 在此 import
+```
+
+**数据库层**（`database/db.js`，732行）：
+- 9张表：t_work, t_circle, t_tag, t_va, r_tag_work, r_va_work, t_user, t_review, t_play_histroy, t_translate_task
+- 所有查询通过 Knex raw SQL
+- 迁移在 `database/migrations/`
+
+**关键发现 — AI翻译任务已存在**：
+- `routes/translate.js` (419行) 已实现 AI 歌词翻译
+- `t_translate_task` 表有状态机：PENDING → TRANSCRIBING → SUCCESS/ERROR
+- 前端 `AILyricCenter.vue` + `AIStatus.vue` 已有翻译任务管理 UI
+- **这意味着：我们的 Whisper + 翻译功能可以复用这套基础设施**
+
+**添加新后端功能的切入点**：
+1. 新路由文件 → `routes/` + `routes/index.js` 加一行
+2. 新DB表 → `database/migrations/` + `database/schema.js` + `database/db.js`
+3. 新抓取源 → `scraper/` + `filesystem/scannerModules.js`
+
+### 3.2 kikoeru-quasar（前端）
+
+| 项目 | 详情 |
+|------|------|
+| 路径 | `/workspace/asmr/kikoeru-quasar/` |
+| 框架 | **Quasar 1.x（Vue 2）** — 不是 Vue 3！ |
+| 状态管理 | Vuex（2个module） |
+| UI | Quasar 组件 + Plyr 音频播放器 |
+
+**侧边栏导航**（`src/layouts/MainLayout.vue` data links 数组）：
+```js
+links: [
+  { title: '媒体库',     icon: 'widgets',      path: '/' },
+  { title: '聚合搜索',   icon: 'manage_search', path: '/search' },
+  { title: '翻译任务',   icon: 'subtitles',    path: '/ai_lyric' },
+  // 加一个新功能只需在此数组追加一项
+  { title: 'ASMR工具箱', icon: 'construction',  path: '/asmr_toolkit' },
+]
+```
+
+**添加新前端功能的切入点**：
+1. 新页面 → `src/pages/YourPage.vue` + `src/router/routes.js` 加路由
+2. 新侧边栏项 → `MainLayout.vue` links 数组
+3. 新组件 → `src/components/`
+4. 新API → `src/utils.js` ServerApi 对象
+5. 新Vuex模块 → `src/store/module-YourModule/`
+
+### 3.3 AutoBangumi（架构参考）
+
+用户提到 AutoBangumi 的技术比例：60% Python + 40% Vue/TS + Docker。
+其前端依赖参考：Vue 3 + Naive UI + Pinia + Vue Router + Axios + Vite。
+**注意**：这与 kikoeru-quasar（Vue 2 + Quasar）不同，选择框架时需考虑。
+
+---
+
+## 四、Web App 重构架构方案
+
+### 4.1 核心设计原则
+
+1. **独立可用**：Web App 可以独立运行，不依赖 kikoeru-express
+2. **积木式集成**：通过桥梁代码可嵌入 kikoeru 前端侧边栏
+3. **模块化功能**：每个功能是独立模块，添加新功能不改核心代码
+4. **Python 后端 + 现代前端**：类似 AutoBangumi 的架构
+
+### 4.2 推荐技术栈
+
+```
+┌─────────────────────────────────────────────┐
+│ 前端: Vue 3 + Naive UI + Vite + TypeScript  │
+│ (独立版本，可后续适配为 Quasar 组件)          │
+├─────────────────────────────────────────────┤
+│ 后端: FastAPI (Python)                       │
+│ - 复用现有 Python 模块                        │
+│ - /workspace/asmr/.venv 虚拟环境              │
+│ - 异步任务队列 (Celery 或 asyncio)            │
+├─────────────────────────────────────────────┤
+│ 数据库: SQLite (与 kikoeru 相同)              │
+│ 工具: ffmpeg, N_m3u8DL-RE, Whisper           │
+│ AI: OpenRouter API (OpenAI 兼容)              │
+└─────────────────────────────────────────────┘
+```
+
+### 4.3 功能模块划分
+
+```
+asmr-webapp/
+├── backend/                    # FastAPI 后端
+│   ├── app/
+│   │   ├── main.py             # FastAPI 入口
+│   │   ├── api/
+│   │   │   ├── rj.py           # RJ号提取 API
+│   │   │   ├── metadata.py     # DLsite 元数据 API
+│   │   │   ├── download.py     # 音频下载 API (SSE进度)
+│   │   │   ├── chapters.py     # AI 章节提取 API
+│   │   │   ├── split.py        # 音频分割 API
+│   │   │   ├── translate.py    # 快速翻译 API
+│   │   │   ├── whisper.py      # Whisper 转写 API
+│   │   │   └── tasks.py        # 任务状态管理 API
+│   │   ├── core/
+│   │   │   ├── dlsite.py       # ← 复用 /workspace/asmr/dlsite.py
+│   │   │   ├── parser.py       # ← 复用 japanese-asmr-parser
+│   │   │   ├── downloader.py   # ← 复用 japanese-asmr-parser
+│   │   │   ├── splitter.py     # ← 复用 /workspace/asmr/audio_splitter.py
+│   │   │   ├── duration.py     # ← 复用 /workspace/asmr/duration_parser.py
+│   │   │   └── translator.py   # ← 复用 /workspace/asmr_translate/translate.py
+│   │   ├── tasks/              # 异步任务
+│   │   │   ├── download_task.py
+│   │   │   ├── split_task.py
+│   │   │   └── whisper_task.py
+│   │   └── models.py           # 数据模型
+│   ├── requirements.txt
+│   └── Dockerfile
+│
+├── frontend/                   # Vue 3 前端
+│   ├── src/
+│   │   ├── views/
+│   │   │   ├── Home.vue        # 首页/快速工具
+│   │   │   ├── Download.vue    # 下载管理
+│   │   │   ├── Metadata.vue    # 元数据查询
+│   │   │   ├── Chapters.vue    # 章节提取+分割
+│   │   │   ├── Translate.vue   # 快速翻译
+│   │   │   ├── Whisper.vue     # Whisper 转写
+│   │   │   └── Tasks.vue       # 任务队列
+│   │   ├── components/         # 通用组件
+│   │   │   ├── RjInput.vue     # RJ号输入框
+│   │   │   ├── TaskCard.vue    # 任务状态卡片
+│   │   │   ├── AudioPlayer.vue # 音频播放器
+│   │   │   └── FileTree.vue    # 文件树
+│   │   ├── api/                # API 客户端
+│   │   ├── stores/             # Pinia 状态
+│   │   └── router/
+│   ├── package.json
+│   └── vite.config.ts
+│
+└── bridge/                     # 桥接层（可选）
+    ├── kikoeru_backend.js      # kikoeru-express 路由桥接
+    └── kikoeru_frontend.vue    # kikoeru-quasar 页面组件
+```
+
+### 4.4 积木式集成方案
+
+**独立运行**：
+```bash
+# 直接启动
+uvicorn backend.app.main:app --host 0.0.0.0 --port 8080
+cd frontend && npm run dev  # 端口 5173
+```
+
+**嵌入 kikoeru-express**：
+```js
+// kikoeru-express/routes/index.js 加一行：
+router.use('/asmr', require('./bridge_asmr'))  // 桥接路由
+```
+
+**嵌入 kikoeru-quasar 侧边栏**：
+```js
+// MainLayout.vue links 数组加一项：
+{ title: 'ASMR工具箱', icon: 'construction', path: '/asmr_toolkit' }
+// + routes.js 加路由指向 iframe 或嵌入组件
+```
+
+---
+
+## 五、用户痛点分析 — 模块化设计
+
+### 痛点
+> "每次我怎么想添加功能，都不能立刻使用到，需要调整半天整个项目代码，比如我单纯只复制几行track标题想要ai翻译的话，又不能立刻使用到"
+
+### 解决方案 — 插件化功能注册
+
+```python
+# backend/app/core/plugin_registry.py
+class PluginRegistry:
+    """功能插件注册表 — 添加新功能只需注册，不改核心代码"""
+    
+    _tools: dict[str, ToolDefinition] = {}
+    
+    @classmethod
+    def register(cls, tool_id: str, handler, description: str, input_type: str, output_type: str):
+        cls._tools[tool_id] = ToolDefinition(tool_id, handler, description, input_type, output_type)
+    
+    @classmethod
+    def list_tools(cls) -> list[dict]:
+        return [t.to_dict() for t in cls._tools.values()]
+    
+    @classmethod
+    async def execute(cls, tool_id: str, input_data) -> any:
+        return await cls._tools[tool_id].handler(input_data)
+```
+
+```python
+# 注册示例 — 每个功能一个文件，自动发现并注册
+# backend/app/plugins/rj_extract.py
+from core.plugin_registry import PluginRegistry
+
+async def handle_rj_extract(text: str) -> list[str]:
+    from rj_extractor import extract_rj_numbers
+    return extract_rj_numbers(text)
+
+PluginRegistry.register(
+    tool_id="rj_extract",
+    handler=handle_rj_extract,
+    description="从任意文本提取RJ号",
+    input_type="text",
+    output_type="json_array"
+)
+```
+
+这样前端可以动态获取所有可用工具，用户选择工具 → 输入 → 立刻得到结果。
+
+---
+
+## 六、分阶段开发路线
+
+### Phase 1: 后端 API 骨架（优先级最高）
+
+**目标**：FastAPI 后端，暴露所有现有 Python 功能为 REST API
+
+**具体步骤**：
+
+1. 创建项目结构
+```bash
+mkdir -p /workspace/asmr-webapp/backend/app/{api,core,tasks}
+```
+
+2. FastAPI 主入口 (`backend/app/main.py`)
+```python
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+app = FastAPI(title="ASMR Toolkit API")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# 自动注册所有 API 路由
+from app.api import rj, metadata, download, chapters, split, translate
+app.include_router(rj.router, prefix="/api/rj", tags=["RJ"])
+app.include_router(metadata.router, prefix="/api/metadata", tags=["Metadata"])
+app.include_router(download.router, prefix="/api/download", tags=["Download"])
+app.include_router(chapters.router, prefix="/api/chapters", tags=["Chapters"])
+app.include_router(split.router, prefix="/api/split", tags=["Split"])
+app.include_router(translate.router, prefix="/api/translate", tags=["Translate"])
+```
+
+3. 复用现有模块 — 通过 sys.path 或 pip install -e 安装
+```python
+# backend/app/core/dlsite.py
+import sys
+sys.path.insert(0, '/workspace/asmr')
+from dlsite import fetch_metadata, format_metadata
+```
+
+4. 关键 API 端点：
+   - `POST /api/rj/extract` — 输入文本，返回 RJ 号列表
+   - `GET /api/metadata/{rj}` — 返回 DLsite 元数据
+   - `POST /api/download` — 输入 URL，SSE 返回下载进度，返回文件路径
+   - `POST /api/chapters/extract` — 输入简介，返回 AI 提取的章节 JSON
+   - `POST /api/split` — 输入文件路径+章节，返回分割结果
+   - `POST /api/translate/text` — 快速翻译（输入纯文本，返回翻译）
+   - `POST /api/translate/lrc` — 翻译 LRC/SRT（保持时间戳）
+
+5. 测试每个 API 端点可用
+
+### Phase 2: 前端基础页面
+
+**目标**：Vue 3 + Naive UI 基础框架，每个功能一个页面
+
+1. 初始化项目
+```bash
+cd /workspace/asmr-webapp && npm create vite@latest frontend -- --template vue-ts
+cd frontend && npm install naive-ui @vicons/ionicons5 pinia vue-router axios
+```
+
+2. 页面列表：
+   - `/` — 首页（快速工具入口：粘贴文本→提取RJ、粘贴标题→翻译）
+   - `/download` — URL输入→下载进度→完成
+   - `/metadata` — RJ号→元数据展示
+   - `/chapters` — 简介输入→AI章节提取→预览→分割
+   - `/translate` — 纯文本翻译（解决"不能立刻翻译"痛点）
+   - `/tasks` — 后台任务队列状态
+
+3. **快速翻译页面**（解决用户最大痛点）：
+   - 简单的文本框 → 粘贴 track 标题 → 一键翻译
+   - 不需要任何前置步骤，打开即用
+
+### Phase 3: Whisper 集成
+
+**目标**：Whisper 语音转文字 + LRC/SRT 格式处理
+
+1. Whisper 调用
+```python
+# backend/app/core/whisper.py
+import subprocess
+
+def transcribe(audio_path: str, model: str = "base", language: str = "ja") -> str:
+    """调用 Whisper 生成 SRT"""
+    cmd = [
+        "whisper", audio_path,
+        "--model", model,
+        "--language", language,
+        "--output_format", "srt",
+        "--output_dir", "/tmp/whisper_output",
+    ]
+    subprocess.run(cmd, check=True)
+    # 返回 SRT 文件路径
+```
+
+2. LRC/SRT 解析器
+```python
+# backend/app/core/subtitle_parser.py
+def parse_lrc(content: str) -> list[dict]:
+    """解析 LRC 为 [{'time': '00:01.23', 'text': '歌词'}, ...]"""
+
+def parse_srt(content: str) -> list[dict]:
+    """解析 SRT 为 [{'start': '00:00:01', 'end': '00:00:05', 'text': '对话'}, ...]"""
+
+def strip_timestamps(items: list[dict]) -> str:
+    """提取纯文本（去除时间戳）"""
+
+def merge_translation(items: list[dict], translated_lines: list[str]) -> str:
+    """将翻译结果插回时间戳原位"""
+```
+
+3. 翻译流程：提取纯文本 → AI翻译（逐行） → 插回原时间戳位置
+
+### Phase 4: Whisper + 翻译集成
+
+**目标**：Whisper 语音转文字 + LRC/SRT 格式处理 + AI 翻译 → 网页展示
+
+**背景**：asmr-300.com 本身是 kikoeru 搭建的，已有文件树 UI。核心工作流：
+```
+文件树音频 → Whisper转写 → 提取纯文本 → AI翻译 → 插回时间戳 → 网页展示
+```
+
+1. Whisper 调用
+```python
+# backend/app/core/whisper.py
+import subprocess
+
+def transcribe(audio_path: str, model: str = "base", language: str = "ja") -> str:
+    """调用 Whisper 生成 SRT"""
+    cmd = [
+        "whisper", audio_path,
+        "--model", model,
+        "--language", language,
+        "--output_format", "srt",
+        "--output_dir", "/tmp/whisper_output",
+    ]
+    subprocess.run(cmd, check=True)
+    # 返回 SRT 文件路径
+```
+
+2. LRC/SRT 解析器
+```python
+# backend/app/core/subtitle_parser.py
+def parse_lrc(content: str) -> list[dict]:
+    """解析 LRC 为 [{'time': '00:01.23', 'text': '歌词'}, ...]"""
+
+def parse_srt(content: str) -> list[dict]:
+    """解析 SRT 为 [{'start': '00:00:01', 'end': '00:00:05', 'text': '对话'}, ...]"""
+
+def strip_timestamps(items: list[dict]) -> str:
+    """提取纯文本（去除时间戳）"""
+
+def merge_translation(items: list[dict], translated_lines: list[str]) -> str:
+    """将翻译结果插回时间戳原位"""
+```
+
+3. 翻译流程：提取纯文本 → AI翻译（逐行） → 插回原时间戳位置
+4. 翻译结果保存为 .lrc/.srt 文件，与音频同目录，文件树可直接展示
+5. 参考 kikoeru-express 已有的翻译任务基础设施（`routes/translate.js` 419行，`t_translate_task` 表）
+
+### Phase 5: kikoeru 积木集成
+
+**目标**：可嵌入 kikoeru-express/quasar
+
+**关键发现 — kikoeru 已有可直接复用的组件**：
+
+| 组件 | 路径 | 功能 |
+|------|------|------|
+| WorkTree.vue | `kikoeru-quasar/src/components/WorkTree.vue` (513行) | 文件夹/文件树 UI |
+| AudioElement.vue | `kikoeru-quasar/src/components/AudioElement.vue` (651行) | 音频播放器 |
+| toTree() | `kikoeru-express/filesystem/utils.js` (378行) | 文件树 JSON 构建 |
+| tracks API | `kikoeru-express/routes/metadata.js` | `GET /api/tracks/:id` |
+
+**WorkTree 数据结构**（5种节点类型）：
+```json
+[
+  {"type": "folder", "title": "02 SE無し", "children": [
+    {"type": "folder", "title": "mp3", "children": [
+      {"type": "audio", "hash": "1553873/1790718", "title": "01.先輩のこと知りたいんです_SE無し.mp3",
+       "mediaStreamUrl": "...", "mediaDownloadUrl": "...", "duration": 342.216, "size": 14028914}
+    ]}
+  ]},
+  {"type": "text", "hash": "1553873/1790725", "title": "01.先輩のこと知りたいんです.srt"}
+]
+```
+
+**集成方案**：
+1. 后端桥接：创建 `bridge_asmr.js` 作为 kikoeru-express 子路由，内部调用 FastAPI
+2. 前端桥接：直接复用 WorkTree.vue 组件结构，或通过 iframe 嵌入
+3. 右键菜单已有"进行AI翻译"选项（`ServerApi.translateAudio(item.hash)`），可直接对接
+4. 翻译后的 .lrc/.srt 文件放入同目录，文件树自动展示（type:"text"）
+
+### Phase 6: 容器化与部署
+
+```dockerfile
+FROM python:3.12-slim
+# 后端 + N_m3u8DL-RE + Whisper + ffmpeg
+# 前端静态文件由 nginx 服务
+```
+
+---
+
+## 七、当前项目文件速查
+
+```
+/workspace/
+├── asmr/                              # Python 工具集（核心）
+│   ├── pipeline.py                    # ★ 一键管线
+│   ├── main.py                        # CLI 入口（import 需更新）
+│   ├── dlsite.py                      # DLsite 元数据（lxml，含description）
+│   ├── duration_parser.py             # AI 章节提取+翻译
+│   ├── audio_splitter.py              # 音频分割（支持 mp3/m4a 自动检测）
+│   ├── rj_extractor.py                # RJ 号提取
+│   ├── kikoeru-express/               # 参考：Node.js 后端
+│   ├── kikoeru-quasar/                # 参考：Vue 2 前端
+│   └── AsmrUtils/                     # 参考：Python DLsite 工具
+│
+├── japanese-asmr-parser/              # 下载器
+│   ├── src/japanese_asmr/
+│   │   ├── parser.py                  # 页面解析
+│   │   ├── downloader.py              # HLS/直链下载
+│   │   ├── bootstrap.py               # N_m3u8DL-RE 跨平台管理
+│   │   └── cli.py                     # Click CLI
+│   └── bin/N_m3u8DL-RE                # 内置二进制
+│
+├── asmr_translate/                    # 独立翻译工具
+│   ├── translate.py                   # Python 翻译（OpenRouter）
+│   └── translate.sh                   # Bash 翻译（含角色名提取）
+│
+├── .codebuddy/rules/
+│   └── asmr-test-commands.mdc         # ★ 测试命令参考
+│
+└── config.json                        # 全局配置
+```
+
+### 关键导入路径
+
+```python
+import sys
+sys.path.insert(0, '/workspace/asmr')
+sys.path.insert(0, '/workspace/japanese-asmr-parser/src')
+
+from dlsite import fetch_metadata, format_metadata
+from duration_parser import extract_chapters, chapters_to_duration_list, generate_filename
+from audio_splitter import split_mp3, print_split_plan
+from rj_extractor import extract_rj_numbers
+from japanese_asmr.parser import parse_page, AsmrPage
+from japanese_asmr.downloader import download_audio, download_hls
+from japanese_asmr.bootstrap import get_nm3u8dl_path, ensure_nm3u8dl
+```
+
+### 环境信息
+
+```bash
+VENV=/workspace/asmr/.venv
+PYTHON=$VENV/bin/python  # Python 3.14
+# 依赖: httpx, beautifulsoup4, lxml, requests, click
+# 系统工具: ffmpeg, ffprobe, N_m3u8DL-RE (bundled)
+# API: OPENROUTER_API_KEY (环境变量或硬编码)
+```
+
+---
+
+## 八、开发进度记录
+
+### 已完成的工作（截至 2026-03-29）
+
+| 序号 | 工作 | 状态 |
+|------|------|------|
+| 1 | RJ号提取模块 `rj_extractor.py` | ✅ |
+| 2 | DLsite元数据 `dlsite.py` | ✅ |
+| 3 | AI章节提取+翻译 `duration_parser.py` | ✅ |
+| 4 | 音频分割 `audio_splitter.py`（支持mp3/m4a自动检测） | ✅ |
+| 5 | HLS高速下载 `japanese-asmr-parser/`（N_m3u8DL-RE 5.6MB/s） | ✅ |
+| 6 | 一键管线 `pipeline.py`（URL→下载→元数据→AI→分割） | ✅ |
+| 7 | 一键管线端到端测试（22个文件全部分割成功，时长精确匹配） | ✅ |
+| 8 | N_m3u8DL-RE 跨平台自动安装 `bootstrap.py` | ✅ |
+| 9 | Git: 删除子项目.git，推送到 cnb.cool main+master | ✅ |
+| 10 | kikoeru-express clone 到 `/workspace/asmr/kikoeru-express/` | ✅ |
+| 11 | kikoeru-quasar clone 到 `/workspace/asmr/kikoeru-quasar/` | ✅ |
+| 12 | 架构分析：kikoeru-express(Knex/Express), kikoeru-quasar(Vue2/Quasar) | ✅ |
+| 13 | Web App 重构开发指引写入 skill | ✅ |
+| 14 | 测试命令参考手册写入 skill | ✅ |
+
+### 待完成的工作（按优先级）
+
+| 序号 | 工作 | 对应 Phase |
+|------|------|------------|
+| 1 | FastAPI 后端 API 骨架 | Phase 1 |
+| 2 | Vue 3 + Naive UI 前端页面 | Phase 2 |
+| 3 | 快速翻译页面（解决最大痛点：打开即用） | Phase 2 |
+| 4 | Whisper 集成 + LRC/SRT 解析/翻译/插回时间戳 | Phase 3→4 |
+| 5 | 翻译结果保存为 .lrc/.srt，与音频同目录展示 | Phase 4 |
+| 6 | 复用 kikoeru WorkTree 组件展示文件树 | Phase 5 |
+| 7 | 对接右键菜单"进行AI翻译"（kikoeru已有此入口） | Phase 5 |
+| 8 | 容器化部署 | Phase 6 |
+
+---
+
+## 九、给下一个 AI 的开发指引
+
+### 立即可以做的事
+
+1. **Phase 1 开始**：创建 `/workspace/asmr-webapp/backend/`，初始化 FastAPI 项目
+2. **第一个 API**：实现 `POST /api/rj/extract`，这是最简单的，验证架构可行
+3. **快速翻译**：实现 `POST /api/translate/text`，解决用户最大痛点
+
+### 不要做的事
+
+1. 不要重写现有的 Python 模块（dlsite.py, duration_parser.py 等），它们已经过测试
+2. 不要删除 `/workspace/.codebuddy/` 目录
+3. 不要改变现有 pipeline.py 的功能
+4. 不要使用 Sequelize — kikoeru-express 用的是 Knex.js
+5. 不要删除 kikoeru-express 和 kikoeru-quasar 目录，它们是参考项目
+
+### 架构决策已确定
+
+- 后端: FastAPI (Python)，不是 Express.js
+- 前端: Vue 3 + Naive UI + Vite + TypeScript
+- 数据库: SQLite（与 kikoeru 一致）
+- 下载: N_m3u8DL-RE（已验证 5.6 MB/s）
+- AI: OpenRouter API（OpenAI 兼容）
+
+### 关键文档索引
+
+| 文档 | 路径 | 内容 |
+|------|------|------|
+| 开发指引 | `.codebuddy/rules/asmr-webapp-devguide.mdc` | 本文件 |
+| 测试命令 | `.codebuddy/rules/asmr-test-commands.mdc` | 所有测试命令参考 |
+| 用户对话 | `/workspace/对话.md` | 用户全部原始需求（11条） |
+| pipeline.py | `/workspace/asmr/pipeline.py` | 一键管线实现 |
+| chat-developer | `.codebuddy/agents/chat-developer.md` | AI对话项目开发上下文 |

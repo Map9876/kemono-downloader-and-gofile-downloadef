@@ -1,0 +1,67 @@
+include:
+  # pr 评审后自动合并
+  - https://cnb.cool/cnb/cool/pipeline-templates/-/blob/main/.pipeline-for-pr.yml
+
+$:
+  vscode:
+    - services:
+        - docker
+        - vscode
+      docker:
+        build: .ide/Dockerfile
+        volumes:
+          - node_modules
+      stages:
+        - name: install
+          script: npm install
+  tag_push:
+    - docker:
+        build: .ide/Dockerfile
+      stages:
+        - name: install
+          script: npm install
+        - name: 提交版本
+          imports: https://cnb.cool/cnb-secrets/secrets/-/blob/main/envs/token.yml
+          script:
+            - echo $CNB_BRANCH
+            - npm version $CNB_BRANCH --no-git-tag-version
+            - npm run vscode:prepublish
+            - npm run build
+            - npx ovsx publish -p $OPEN_VSX_TOKEN
+        - name: 自动提交版本号修改
+          image: tencentcom/git-commit:latest
+          settings:
+            add:
+              - package.json
+            commitMessage: "chore(release): 提交版本号修改(${CNB_BRANCH}) [skip ci]"
+          exports:
+            branch: COMMIT_BRANCH
+        - name: 自动提 PR
+          image: cnbcool/create-pr:latest
+          settings:
+            title: "chore(release): 提交版本号修改(${CNB_BRANCH}) [skip ci]"
+            target_branch: main
+            head_branch: $COMMIT_BRANCH
+        - name: changelog
+          image: cnbcool/changelog
+          settings:
+            latestChangeLogTarget: LATEST_CHANGELOG.md
+        - name: upload release
+          type: git:release
+          options:
+            title: release
+            descriptionFromFile: LATEST_CHANGELOG.md
+
+main:
+  push:
+    - docker:
+        build: .ide/Dockerfile
+        volumes:
+          - node_modules
+      stages:
+        - name: install
+          script: npm install
+        - name: build
+          script:
+            - npm run vscode:prepublish
+            - npm run build
