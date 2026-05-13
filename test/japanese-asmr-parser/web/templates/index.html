@@ -158,6 +158,7 @@ streamSaver.mitm = '/mitm.html';
   <header>
     <h1>🎵 <span>ASMR</span> Audio Splitter</h1>
     <div class="header-actions">
+      <button class="btn btn-sm" onclick="showUrlDownload()">🔗 URL下载</button>
       <button class="btn btn-sm" onclick="showSubtitleUpload()">📤 上传字幕</button>
       <button class="btn btn-sm" onclick="batchDownload()">📦 批量下载</button>
       <button class="btn btn-sm" onclick="refreshFiles()">🔄 刷新</button>
@@ -177,6 +178,24 @@ streamSaver.mitm = '/mitm.html';
       </div>
     </section>
   </main>
+</div>
+
+<!-- URL Download Modal -->
+<div class="modal-overlay" id="urlModal" style="display:none" onclick="if(event.target===this)closeUrlModal()">
+  <div class="modal">
+    <button class="close-btn" onclick="closeUrlModal()">&times;</button>
+    <h2>🔗 从 URL 下载</h2>
+    <p style="color:var(--text2);font-size:12px;margin-bottom:12px">
+      输入 japaneseasmr.com 作品页面链接，自动通过 CF Workers 代理获取页面信息并下载音频。<br>
+      格式: <code>https://japaneseasmr.com/XXXXXX/</code>
+    </p>
+    <div class="api-row" style="margin-bottom:8px">
+      <input type="text" id="pageUrl" placeholder="https://japaneseasmr.com/145414/" style="flex:1" />
+      <button class="btn btn-primary btn-sm" onclick="fetchPageInfo()" id="fetchPageBtn">🔍 获取</button>
+    </div>
+    <div id="pageInfo" style="margin-top:8px"></div>
+    <div id="hlsDownloadProgress" style="margin-top:8px"></div>
+  </div>
 </div>
 
 <!-- Subtitle Upload Modal -->
@@ -552,6 +571,164 @@ async function deleteSplit() {
   }
 
   await refreshFiles();
+}
+
+// ---------------------------------------------------------------------------
+// URL Download features
+// ---------------------------------------------------------------------------
+let hlsTaskId = null;
+let hlsPollTimer = null;
+
+function showUrlDownload() {
+  document.getElementById('urlModal').style.display = 'flex';
+}
+
+function closeUrlModal() {
+  document.getElementById('urlModal').style.display = 'none';
+}
+
+async function fetchPageInfo() {
+  const url = document.getElementById('pageUrl').value.trim();
+  if (!url) { alert('请输入 URL'); return; }
+  
+  const btn = document.getElementById('fetchPageBtn');
+  const infoEl = document.getElementById('pageInfo');
+  btn.disabled = true;
+  btn.textContent = '获取中...';
+  infoEl.innerHTML = '<p style="color:var(--primary)">正在通过 CF Workers 代理获取页面...</p>';
+  
+  try {
+    const resp = await fetch('/api/fetch-page', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url}),
+    });
+    const result = await resp.json();
+    
+    if (result.error) {
+      infoEl.innerHTML = `<p style="color:var(--danger)">❌ ${result.error}</p>`;
+      btn.disabled = false;
+      btn.textContent = '🔍 获取';
+      return;
+    }
+    
+    // Show page info
+    let html = `<div class="detail-card" style="margin-top:8px">`;
+    html += `<h3>${result.title || '未知标题'}</h3>`;
+    html += `<div class="info-grid" style="font-size:12px">`;
+    html += `<span class="info-label">RJ号</span><span class="info-value">${result.rj_number || '未知'}</span>`;
+    html += `<span class="info-label">CV</span><span class="info-value">${result.cv || '未知'}</span>`;
+    html += `<span class="info-label">章节数</span><span class="info-value">${result.total_chapters}</span>`;
+    html += `<span class="info-label">m3u8</span><span class="info-value" style="word-break:break-all">${result.m3u8_url || '未找到'}</span>`;
+    html += `</div>`;
+    
+    // Chapter list
+    if (result.chapters && result.chapters.length > 0) {
+      html += `<h4 style="margin-top:12px;font-size:13px">章节列表</h4>`;
+      html += `<table class="chapters-table" style="font-size:12px">`;
+      html += `<tr><th>#</th><th>Track</th><th>标题</th><th>时长</th></tr>`;
+      result.chapters.forEach(ch => {
+        html += `<tr><td>${ch.index}</td><td>${ch.original_id}</td><td>${ch.title}</td><td>${ch.duration}</td></tr>`;
+      });
+      html += `</table>`;
+    }
+    
+    // Download button
+    if (result.m3u8_url) {
+      html += `<div class="action-row" style="margin-top:12px">`;
+      html += `<button class="btn btn-primary" onclick="startHlsDownload('${result.m3u8_url}','${result.rj_number}',\`${(result.title||'').replace(/`/g,"'")}\`)" id="dlHlsBtn">⬇️ 下载音频 (HLS→m4a)</button>`;
+      html += `</div>`;
+    } else {
+      html += `<p style="color:var(--warning);margin-top:8px;font-size:12px">⚠️ 未找到 m3u8 音频源</p>`;
+    }
+    
+    // Copy description button (for AI extraction)
+    if (result.description) {
+      html += `<div class="action-row" style="margin-top:8px">`;
+      html += `<button class="btn btn-sm" onclick="copyDescToExtract()">📋 复制简介到提取区</button>`;
+      html += `</div>`;
+    }
+    
+    html += `</div>`;
+    infoEl.innerHTML = html;
+    
+    // Store for later use
+    window._pageInfo = result;
+    
+  } catch (e) {
+    infoEl.innerHTML = `<p style="color:var(--danger)">❌ 请求失败: ${e.message}</p>`;
+  }
+  
+  btn.disabled = false;
+  btn.textContent = '🔍 获取';
+}
+
+function copyDescToExtract() {
+  if (!window._pageInfo || !window._pageInfo.description) return;
+  closeUrlModal();
+  // If a file is selected and not split, paste into the extract textarea
+  const ta = document.getElementById('extractText');
+  if (ta) {
+    ta.value = window._pageInfo.description;
+  }
+}
+
+async function startHlsDownload(m3u8Url, rjNumber, title) {
+  const btn = document.getElementById('dlHlsBtn');
+  const progEl = document.getElementById('hlsDownloadProgress');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 启动下载...'; }
+  
+  try {
+    const resp = await fetch('/api/download-hls', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        m3u8_url: m3u8Url,
+        rj_number: rjNumber,
+        title: title,
+      }),
+    });
+    const result = await resp.json();
+    
+    if (result.error) {
+      if (progEl) progEl.innerHTML = `<p style="color:var(--danger)">❌ ${result.error}</p>`;
+      if (btn) { btn.disabled = false; btn.textContent = '⬇️ 下载音频 (HLS→m4a)'; }
+      return;
+    }
+    
+    hlsTaskId = result.task_id;
+    if (progEl) {
+      progEl.innerHTML = `<p style="color:var(--primary)">⬇️ 下载任务已启动 (task: ${hlsTaskId})</p>
+        <div class="progress-bar" style="margin-top:4px"><div class="progress-fill" id="hlsProgressFill" style="width:0%"></div></div>
+        <p style="font-size:12px;color:var(--text2);margin-top:4px" id="hlsProgressText">下载中...</p>`;
+    }
+    
+    // Start polling
+    if (hlsPollTimer) clearInterval(hlsPollTimer);
+    hlsPollTimer = setInterval(async () => {
+      if (!hlsTaskId) { clearInterval(hlsPollTimer); return; }
+      const task = await API.taskStatus(hlsTaskId);
+      const fillEl = document.getElementById('hlsProgressFill');
+      const textEl = document.getElementById('hlsProgressText');
+      if (textEl) textEl.textContent = task.progress || task.status;
+      if (fillEl) {
+        if (task.status === 'completed') fillEl.style.width = '100%';
+        else if (task.status === 'running') fillEl.style.width = '50%';
+        else if (task.status === 'failed') fillEl.style.width = '100%';
+      }
+      if (task.status === 'completed' || task.status === 'failed') {
+        clearInterval(hlsPollTimer);
+        hlsPollTimer = null;
+        hlsTaskId = null;
+        if (btn) { btn.disabled = false; btn.textContent = '⬇️ 下载音频 (HLS→m4a)'; }
+        setTimeout(() => refreshFiles(), 1000);
+      }
+    }, 2000);
+    
+  } catch (e) {
+    if (progEl) progEl.innerHTML = `<p style="color:var(--danger)">❌ ${e.message}</p>`;
+    if (btn) { btn.disabled = false; btn.textContent = '⬇️ 下载音频 (HLS→m4a)'; }
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -21,6 +21,7 @@ import zipfile
 import io
 import difflib
 import tempfile
+import requests as req_lib
 from pathlib import Path
 from datetime import datetime
 
@@ -1202,6 +1203,289 @@ def streamsaver_mitm():
 @app.route("/downloads/<path:filename>")
 def serve_download(filename):
     return send_from_directory(DOWNLOADS_DIR, filename)
+
+
+# ---------------------------------------------------------------------------
+# Cloudflare Workers proxy fetch + HLS download
+# ---------------------------------------------------------------------------
+
+CF_WORKERS_PROXY = "https://c.map987.dpdns.org/"
+
+
+@app.route("/api/fetch-page", methods=["POST"])
+def fetch_page():
+    """Fetch a page through Cloudflare Workers proxy to bypass CF protection.
+    
+    Extracts work info (title, RJ, track list, m3u8 URL) from japaneseasmr.com pages.
+    """
+    from urllib.parse import quote
+    data = request.json or {}
+    url = data.get("url", "").strip()
+    
+    if not url:
+        return jsonify({"error": "请提供 URL"}), 400
+    
+    # Build proxy URL
+    proxy_url = CF_WORKERS_PROXY + quote(url, safe="")
+    
+    print(f"[FETCH-PAGE] Proxy: {proxy_url[:100]}")
+    
+    try:
+        resp = req_lib.get(proxy_url, timeout=30)
+        resp.raise_for_status()
+        html = resp.text
+    except Exception as e:
+        return jsonify({"error": f"代理获取失败: {e}"}), 500
+    
+    print(f"[FETCH-PAGE] Got {len(html)} bytes")
+    
+    # Parse the page
+    info = _parse_japaneseasmr_page(html)
+    info["source_url"] = url
+    return jsonify(info)
+
+
+def _parse_japaneseasmr_page(html: str) -> dict:
+    """Parse japaneseasmr.com page HTML to extract work info."""
+    import re as _re
+    
+    # Title from <title> tag
+    title_match = _re.search(r'<title>(.*?)</title>', html)
+    title = title_match.group(1).strip() if title_match else ""
+    # Clean HTML entities
+    title = title.replace("&#x2705;", "✅").replace("&#8211;", "–").replace("&#8217;", "'")
+    # Remove site suffix
+    title = _re.sub(r'\s*–\s*Japanese ASMR\s*$', '', title).strip()
+    
+    # RJ number
+    rj_match = _re.search(r'(RJ\d{6,10})', html)
+    rj_number = rj_match.group(1) if rj_match else ""
+    
+    # m3u8 URL
+    m3u8_match = _re.search(r"var audioSrc\s*=\s*'(https?://[^']+)'", html)
+    m3u8_url = m3u8_match.group(1) if m3u8_match else ""
+    
+    # CV info
+    cv_match = _re.search(r'CV:\s*([^\n<]+)', html)
+    cv = cv_match.group(1).strip() if cv_match else ""
+    
+    # Track list - extract from the page
+    # Pattern: timestamp + track title
+    tracks = []
+    
+    # Method 1: Look for track entries with timestamps in the chapter playlist
+    # Pattern: HH:MM:SS or MM:SS followed by track number + title
+    track_pattern = _re.compile(
+        r'(\d{1,2}:\d{2}(?::\d{2})?)\s*\n\s*(\d{2}\.\s*[^\n]+)',
+        _re.MULTILINE
+    )
+    
+    # Alternative: extract from the structured content
+    # Find all lines like: 01.誓約の儀式「人権を捧げるおちんぽキス」
+    # with preceding timestamps
+    
+    # Get text content (strip HTML)
+    text = _re.sub(r'<script[^>]*>.*?</script>', '', html, flags=_re.DOTALL)
+    text = _re.sub(r'<style[^>]*>.*?</style>', '', text, flags=_re.DOTALL)
+    text = _re.sub(r'<[^>]+>', '\n', text)
+    text = _re.sub(r'\n{3,}', '\n\n', text)
+    text = _re.sub(r'&nbsp;', ' ', text)
+    text = _re.sub(r'&#(\d+);', lambda m: chr(int(m.group(1))), text)
+    text = _re.sub(r'&#x([0-9a-fA-F]+);', lambda m: chr(int(m.group(1), 16)), text)
+    
+    # Find track entries
+    # Pattern: timestamp \n number.title
+    # Note: timestamps are ABSOLUTE offsets (00:00:00, 00:10:29, ...), not durations
+    track_entries = _re.findall(
+        r'(\d{1,2}:\d{2}(?::\d{2})?)\s*\n\s*(\d{2}\.([^\n]+?)(?:-BGMなし)?)\s*\n',
+        text
+    )
+    
+    # Convert absolute timestamps to seconds
+    def ts_to_sec(ts):
+        parts = ts.split(":")
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+        elif len(parts) == 2:
+            return int(parts[0]) * 60 + int(parts[1])
+        return 0
+    
+    # Deduplicate: keep only first occurrence of each track (skip BGM-less dupes)
+    seen_titles = set()
+    unique_entries = []  # (offset_sec, track_title)
+    for timestamp, full_title, _ in track_entries:
+        clean_title = _re.sub(r'-BGMなし$', '', full_title).strip()
+        if clean_title in seen_titles:
+            continue
+        seen_titles.add(clean_title)
+        unique_entries.append((ts_to_sec(timestamp), full_title))
+    
+    # Calculate durations from consecutive offsets
+    chapters = []
+    for i, (offset_sec, full_title) in enumerate(unique_entries):
+        # Duration = next offset - current offset
+        if i + 1 < len(unique_entries):
+            dur_sec = unique_entries[i + 1][0] - offset_sec
+        else:
+            # Last track: no next offset, use a minimum estimate
+            # Skip if we can't determine duration
+            dur_sec = 0
+        
+        if dur_sec < 60:
+            continue  # Skip very short or unknown duration entries
+        
+        # Format duration
+        h, m, s = dur_sec // 3600, (dur_sec % 3600) // 60, dur_sec % 60
+        if h > 0:
+            duration = f"{h}:{m:02d}:{s:02d}"
+        else:
+            duration = f"{m}:{s:02d}"
+        
+        # Extract track number
+        num_match = _re.match(r'(\d+)\.', full_title)
+        track_num = num_match.group(1) if num_match else str(len(chapters) + 1)
+        
+        # Clean title
+        title_clean = _re.sub(r'^\d+\.', '', full_title).strip()
+        
+        chapters.append({
+            "index": len(chapters) + 1,
+            "original_id": f"Track{track_num.zfill(2)}",
+            "title": title_clean,
+            "duration": duration,
+            "duration_sec": duration_sec,
+        })
+    
+    # Also extract the full description text for AI extraction
+    # Find the entry-content div
+    desc_match = _re.search(
+        r'class="entry-content"[^>]*>(.*?)(?:<div\s+class="share|<!-- responses)',
+        html, _re.DOTALL
+    )
+    description = ""
+    if desc_match:
+        description = _re.sub(r'<[^>]+>', '\n', desc_match.group(1))
+        description = _re.sub(r'\n{3,}', '\n\n', description).strip()
+        description = _re.sub(r'&nbsp;', ' ', description)
+        description = _re.sub(r'&#(\d+);', lambda m: chr(int(m.group(1))), description)
+        description = _re.sub(r'&#x([0-9a-fA-F]+);', lambda m: chr(int(m.group(1), 16)), description)
+    
+    return {
+        "title": title,
+        "rj_number": rj_number,
+        "cv": cv,
+        "m3u8_url": m3u8_url,
+        "chapters": chapters,
+        "description": description[:8000],  # Limit for AI extraction
+        "total_chapters": len(chapters),
+    }
+
+
+@app.route("/api/download-hls", methods=["POST"])
+def download_hls():
+    """Download an HLS/m3u8 stream and convert to m4a using ffmpeg.
+    
+    This is a long-running operation that runs in a background thread.
+    """
+    data = request.json or {}
+    m3u8_url = data.get("m3u8_url", "").strip()
+    rj_number = data.get("rj_number", "").strip()
+    title = data.get("title", "").strip()
+    
+    if not m3u8_url:
+        return jsonify({"error": "请提供 m3u8_url"}), 400
+    
+    # Determine output filename
+    if rj_number:
+        base_name = rj_number
+    else:
+        base_name = "audio_download"
+    
+    output_path = str(Path(DOWNLOADS_DIR) / f"{base_name}.m4a")
+    
+    # Check if already exists
+    if Path(output_path).exists():
+        return jsonify({"error": f"文件已存在: {output_path}，请先删除再下载"}), 400
+    
+    # Create task
+    task_id = uuid.uuid4().hex[:8]
+    tasks[task_id] = {
+        "id": task_id,
+        "status": "pending",
+        "progress": "排队中",
+        "output_path": output_path,
+        "rj_number": rj_number,
+        "title": title,
+        "created": datetime.now().isoformat(),
+    }
+    
+    thread = threading.Thread(
+        target=_do_hls_download,
+        args=(task_id, m3u8_url, output_path, rj_number, title),
+        daemon=True,
+    )
+    thread.start()
+    
+    return jsonify({"task_id": task_id, "status": "started", "output_path": output_path})
+
+
+def _do_hls_download(task_id: str, m3u8_url: str, output_path: str, rj_number: str, title: str):
+    """Download HLS stream via ffmpeg in a background thread."""
+    try:
+        tasks[task_id]["status"] = "running"
+        tasks[task_id]["progress"] = "下载中..."
+        
+        print(f"[HLS-DL] Starting: {m3u8_url} -> {output_path}")
+        
+        # Use ffmpeg to download and convert
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", m3u8_url,
+            "-c:a", "aac",
+            "-b:a", "256k",
+            "-vn",
+            output_path,
+        ]
+        
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=3600,  # 1 hour max
+        )
+        
+        if result.returncode != 0:
+            error_msg = result.stderr[-500:] if result.stderr else "未知错误"
+            print(f"[HLS-DL] ffmpeg failed: {error_msg}")
+            tasks[task_id]["status"] = "failed"
+            tasks[task_id]["progress"] = f"下载失败: {error_msg[:200]}"
+            return
+        
+        # Save meta.json
+        if rj_number:
+            meta_path = Path(output_path).parent / f"{Path(output_path).stem}.meta.json"
+            meta = {
+                "rj_number": rj_number,
+                "title": title,
+                "download_time": datetime.now().isoformat(),
+                "source_m3u8": m3u8_url,
+            }
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+        
+        file_size_mb = round(Path(output_path).stat().st_size / 1024 / 1024, 2)
+        print(f"[HLS-DL] Complete: {output_path} ({file_size_mb} MB)")
+        
+        tasks[task_id]["status"] = "completed"
+        tasks[task_id]["progress"] = f"下载完成! {file_size_mb} MB"
+        tasks[task_id]["output_path"] = output_path
+        
+    except subprocess.TimeoutExpired:
+        tasks[task_id]["status"] = "failed"
+        tasks[task_id]["progress"] = "下载超时 (1小时限制)"
+    except Exception as e:
+        tasks[task_id]["status"] = "failed"
+        tasks[task_id]["progress"] = f"下载失败: {e}"
 
 
 # ---------------------------------------------------------------------------
