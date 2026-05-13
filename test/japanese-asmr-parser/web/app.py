@@ -1301,6 +1301,15 @@ def _parse_japaneseasmr_page(html: str) -> dict:
         text
     )
     
+    # Also try to extract durations from description: ■トラック01 ... (10:29)
+    desc_durations = {}
+    desc_track_pattern = _re.findall(
+        r'■トラック(\d+)\s+.*?（(\d{1,2}:\d{2}(?::\d{2})?)）',
+        text
+    )
+    for num, dur in desc_track_pattern:
+        desc_durations[int(num)] = dur
+    
     # Convert absolute timestamps to seconds
     def ts_to_sec(ts):
         parts = ts.split(":")
@@ -1310,26 +1319,40 @@ def _parse_japaneseasmr_page(html: str) -> dict:
             return int(parts[0]) * 60 + int(parts[1])
         return 0
     
+    # First pass: collect ALL entries with offsets (including BGM-less for offset calc)
+    all_entries = [(ts_to_sec(ts), full_title) for ts, full_title, _ in track_entries]
+    
     # Deduplicate: keep only first occurrence of each track (skip BGM-less dupes)
     seen_titles = set()
     unique_entries = []  # (offset_sec, track_title)
-    for timestamp, full_title, _ in track_entries:
+    for offset_sec, full_title in all_entries:
         clean_title = _re.sub(r'-BGMなし$', '', full_title).strip()
         if clean_title in seen_titles:
             continue
         seen_titles.add(clean_title)
-        unique_entries.append((ts_to_sec(timestamp), full_title))
+        unique_entries.append((offset_sec, full_title))
     
     # Calculate durations from consecutive offsets
     chapters = []
     for i, (offset_sec, full_title) in enumerate(unique_entries):
-        # Duration = next offset - current offset
-        if i + 1 < len(unique_entries):
-            dur_sec = unique_entries[i + 1][0] - offset_sec
+        # Duration = next offset - current offset (use ALL entries for offset, not just deduped)
+        # Find the next offset from the full list
+        next_offset = None
+        for all_off, all_title in all_entries:
+            if all_off > offset_sec:
+                next_offset = all_off
+                break
+        
+        if next_offset:
+            dur_sec = next_offset - offset_sec
         else:
-            # Last track: no next offset, use a minimum estimate
-            # Skip if we can't determine duration
-            dur_sec = 0
+            # Last track: try description duration
+            num_match = _re.match(r'(\d+)\.', full_title)
+            track_num = int(num_match.group(1)) if num_match else 0
+            if track_num in desc_durations:
+                dur_sec = ts_to_sec(desc_durations[track_num])
+            else:
+                dur_sec = 0
         
         if dur_sec < 60:
             continue  # Skip very short or unknown duration entries
@@ -1353,7 +1376,7 @@ def _parse_japaneseasmr_page(html: str) -> dict:
             "original_id": f"Track{track_num.zfill(2)}",
             "title": title_clean,
             "duration": duration,
-            "duration_sec": duration_sec,
+            "duration_sec": dur_sec,
         })
     
     # Also extract the full description text for AI extraction
