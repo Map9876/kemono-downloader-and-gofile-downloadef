@@ -107,6 +107,39 @@ textarea:focus { outline:none; border-color:var(--primary); }
 /* Empty file list */
 .empty-list { padding:40px 20px; text-align:center; color:var(--text2); font-size:13px; }
 
+/* Modal */
+.modal-overlay { position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,.45); z-index:1000; display:flex; align-items:center; justify-content:center; }
+.modal { background:var(--surface); border-radius:8px; padding:24px; width:520px; max-width:90vw; max-height:80vh; overflow-y:auto; box-shadow:0 8px 32px rgba(0,0,0,.18); }
+.modal h2 { font-size:16px; margin-bottom:16px; }
+.modal .close-btn { float:right; background:none; border:none; font-size:20px; cursor:pointer; color:var(--text2); }
+.modal .close-btn:hover { color:var(--text); }
+
+/* Upload area */
+.upload-area { border:2px dashed #d9d9d9; border-radius:8px; padding:32px; text-align:center; cursor:pointer; transition:border-color .2s; }
+.upload-area:hover { border-color:var(--primary); }
+.upload-area.dragover { border-color:var(--primary); background:#f0f7ff; }
+.upload-area p { color:var(--text2); font-size:13px; margin-top:8px; }
+.upload-area .icon { font-size:32px; color:var(--primary); }
+
+/* Subtitle badge */
+.badge-sub { background:#e6f7ff; color:#1890ff; }
+
+/* Subtitle table */
+.sub-table { width:100%; border-collapse:collapse; font-size:12px; margin-top:8px; }
+.sub-table th { text-align:left; padding:6px 8px; background:var(--card); color:var(--text2); font-weight:500; border-bottom:1px solid #e8e8e8; }
+.sub-table td { padding:5px 8px; border-bottom:1px solid #e8e8e8; }
+.sub-table tr:hover td { background:var(--card); }
+.sub-table .match-exact { color:var(--success); }
+.sub-table .match-fuzzy { color:var(--warning); }
+.sub-table .match-none { color:var(--text2); }
+
+/* Download progress */
+.dl-progress { margin-top:8px; }
+.dl-progress-bar { height:20px; background:var(--card); border-radius:4px; overflow:hidden; position:relative; }
+.dl-progress-fill { height:100%; background:var(--primary); transition:width .2s; }
+.dl-progress-text { position:absolute; top:0; left:0; right:0; line-height:20px; text-align:center; font-size:11px; color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.3); }
+.dl-progress-detail { font-size:11px; color:var(--text2); margin-top:2px; }
+
 /* Responsive */
 @media (max-width:768px) {
   main { flex-direction:column; }
@@ -114,12 +147,19 @@ textarea:focus { outline:none; border-color:var(--primary); }
   .detail-panel { padding:16px; }
 }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/streamsaver@2.0.6/streamsaver.min.js"></script>
+<script>
+// Configure streamsaver
+streamSaver.mitm = '/mitm.html';
+</script>
 </head>
 <body>
 <div class="app">
   <header>
     <h1>🎵 <span>ASMR</span> Audio Splitter</h1>
     <div class="header-actions">
+      <button class="btn btn-sm" onclick="showSubtitleUpload()">📤 上传字幕</button>
+      <button class="btn btn-sm" onclick="batchDownload()">📦 批量下载</button>
       <button class="btn btn-sm" onclick="refreshFiles()">🔄 刷新</button>
     </div>
   </header>
@@ -137,6 +177,28 @@ textarea:focus { outline:none; border-color:var(--primary); }
       </div>
     </section>
   </main>
+</div>
+
+<!-- Subtitle Upload Modal -->
+<div class="modal-overlay" id="subModal" style="display:none" onclick="if(event.target===this)closeSubModal()">
+  <div class="modal">
+    <button class="close-btn" onclick="closeSubModal()">&times;</button>
+    <h2>📤 上传字幕压缩包</h2>
+    <p style="color:var(--text2);font-size:12px;margin-bottom:12px">
+      上传包含字幕文件的 .zip 压缩包。支持 .lrc / .vtt / .srt / .ass 格式。<br>
+      压缩包内应按 RJ 号文件夹组织，如: <code>RJ01615886/00.プロローグ.lrc</code><br>
+      也支持嵌套文件夹、自动匹配 RJ 号。
+    </p>
+    <div class="upload-area" id="uploadArea" onclick="document.getElementById('zipInput').click()"
+         ondragover="event.preventDefault();this.classList.add('dragover')"
+         ondragleave="this.classList.remove('dragover')"
+         ondrop="event.preventDefault();this.classList.remove('dragover');handleZipDrop(event)">
+      <div class="icon">📁</div>
+      <p>点击选择或拖拽 .zip 文件到此处</p>
+    </div>
+    <input type="file" id="zipInput" accept=".zip" style="display:none" onchange="handleZipSelect(event)" />
+    <div id="uploadResult" style="margin-top:12px"></div>
+  </div>
 </div>
 
 <script>
@@ -160,6 +222,11 @@ const API = {
   async taskStatus(id) { const r = await fetch(`/api/task/${id}`); return r.json(); },
   async deleteSplit(data) { const r = await fetch('/api/delete-split', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
   async audioInfo(data) { const r = await fetch('/api/audio-info', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
+  async uploadSubtitles(formData) { const r = await fetch('/api/upload-subtitles', {method:'POST', body:formData}); return r.json(); },
+  async getSubtitles(rj) { const r = await fetch(`/api/subtitles/${rj}`); return r.json(); },
+  async translateSubtitles(data) { const r = await fetch('/api/translate-subtitles', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
+  async renameSubtitles(data) { const r = await fetch('/api/rename-subtitles', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
+  async deleteSubtitles(data) { const r = await fetch('/api/delete-subtitles', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
 };
 
 // ---------------------------------------------------------------------------
@@ -200,6 +267,7 @@ function renderFileList() {
         <div class="file-meta">
           ${f.rj_number ? `<span class="badge badge-rj">${f.rj_number}</span>` : ''}
           ${f.is_split ? `<span class="badge badge-split">已分割(${f.split_count})</span>` : '<span class="badge badge-pending">待处理</span>'}
+          ${f.has_subtitles ? `<span class="badge badge-sub">字幕(${f.subtitle_count})</span>` : ''}
           <span>${f.size_mb} MB</span>
         </div>
       </div>
@@ -210,8 +278,13 @@ function renderFileList() {
 function selectFile(path) {
   selectedFile = files.find(f => f.path === path);
   extractedChapters = null;
+  subtitleData = null;
   renderFileList();
   renderDetail();
+  // Load subtitles if RJ number exists
+  if (selectedFile && selectedFile.rj_number) {
+    loadSubtitles(selectedFile.rj_number);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +326,12 @@ function renderDetail() {
     </div>`;
   }
 
+  // Subtitles section
+  if (f.rj_number) {
+    html += `<h3 style="margin-top:16px">📝 字幕文件</h3>`;
+    html += `<div id="subtitleSection"><p style="color:var(--text2);font-size:12px">加载中...</p></div>`;
+  }
+
   html += `</div>`;
 
   // Extract + Split card (only if not already split)
@@ -276,7 +355,8 @@ function renderDetail() {
         </select>
         <input type="text" id="apiKey" placeholder="API Key (CNB 自动读取 CNB_TOKEN 环境变量)" style="flex:1" />
         <input type="text" id="modelName" placeholder="模型 (默认 glm-5.1)" style="width:180px" />
-      </div>` : ''}
+      </div>
+      <p style="color:var(--text2);font-size:11px;margin-top:4px">⚠️ CNB AI (glm-5.1) 对敏感内容有过滤，如遇 content_filter 错误请用正则提取或切换 OpenRouter</p>` : ''}
 
       <div class="action-row">
         <button class="btn btn-primary" onclick="doExtract()" id="extractBtn">🔍 提取章节</button>
@@ -375,7 +455,25 @@ async function doExtract() {
   const result = await API.extract(data);
 
   if (result.error) {
-    alert('提取失败: ' + result.error);
+    const errMsg = result.error;
+    let html = `<div style="background:#fff2f0;border:1px solid #ffccc7;border-radius:8px;padding:12px 16px;margin-top:8px">`;
+    html += `<p style="color:#cf1322;font-weight:600;margin:0 0 8px 0">❌ 提取失败</p>`;
+    html += `<p style="color:#595959;margin:0 0 8px 0;font-size:13px">${errMsg}</p>`;
+    if (errMsg.includes('content_filter') || errMsg.includes('敏感') || errMsg.includes('违规')) {
+      html += `<p style="color:#8c8c8c;margin:0 0 8px 0;font-size:12px">💡 建议：文本已自动脱敏但仍被过滤，请尝试：</p>`;
+      html += `<ul style="color:#8c8c8c;font-size:12px;margin:0 0 4px 0;padding-left:20px">`;
+      html += `<li>点击「正则提取」Tab 用正则方式提取（无需 AI）</li>`;
+      html += `<li>切换到 OpenRouter 并填入 API Key，使用 mimo 等模型</li>`;
+      html += `<li>精简文本中的敏感内容后重试</li>`;
+      html += `</ul>`;
+    }
+    html += `</div>`;
+    // 替换掉章节预览区
+    const existingPreview = document.querySelector('.chapters-preview');
+    if (existingPreview) existingPreview.remove();
+    const actionRow = btn.closest('.detail-card').querySelector('.action-row');
+    if (actionRow) actionRow.insertAdjacentHTML('afterend', html);
+    else btn.closest('.detail-card').insertAdjacentHTML('beforeend', html);
     btn.disabled = false;
     btn.textContent = '🔍 提取章节';
     return;
@@ -454,6 +552,319 @@ async function deleteSplit() {
   }
 
   await refreshFiles();
+}
+
+// ---------------------------------------------------------------------------
+// Subtitle features
+// ---------------------------------------------------------------------------
+let subtitleData = null;
+
+function showSubtitleUpload() {
+  document.getElementById('subModal').style.display = 'flex';
+}
+
+function closeSubModal() {
+  document.getElementById('subModal').style.display = 'none';
+}
+
+async function handleZipSelect(event) {
+  const file = event.target.files[0];
+  if (file) await uploadZip(file);
+}
+
+async function handleZipDrop(event) {
+  const file = event.dataTransfer.files[0];
+  if (file && file.name.toLowerCase().endsWith('.zip')) {
+    await uploadZip(file);
+  } else {
+    alert('请上传 .zip 文件');
+  }
+}
+
+async function uploadZip(file) {
+  const resultEl = document.getElementById('uploadResult');
+  resultEl.innerHTML = '<p style="color:var(--primary)">上传处理中...</p>';
+
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const result = await API.uploadSubtitles(formData);
+
+  if (result.error) {
+    resultEl.innerHTML = `<p style="color:var(--danger)">❌ ${result.error}</p>`;
+    return;
+  }
+
+  resultEl.innerHTML = `<p style="color:var(--success)">✅ ${result.message}</p>`;
+
+  if (result.saved_rjs && result.saved_rjs.length > 0) {
+    resultEl.innerHTML += `<p style="font-size:12px;color:var(--text2);margin-top:4px">RJ: ${result.saved_rjs.join(', ')}</p>`;
+  }
+
+  // Refresh file list
+  await refreshFiles();
+
+  // If current file has an RJ that was just uploaded, reload subtitle section
+  if (selectedFile && selectedFile.rj_number && result.saved_rjs.includes(selectedFile.rj_number)) {
+    loadSubtitles(selectedFile.rj_number);
+  }
+}
+
+async function loadSubtitles(rjNumber) {
+  const section = document.getElementById('subtitleSection');
+  if (!section) return;
+
+  const result = await API.getSubtitles(rjNumber);
+
+  if (result.error) {
+    section.innerHTML = `<p style="color:var(--text2);font-size:12px">${result.error}</p>`;
+    return;
+  }
+
+  subtitleData = result;
+
+  if (!result.subtitles || result.subtitles.length === 0) {
+    section.innerHTML = `<p style="color:var(--text2);font-size:12px">暂无字幕文件</p>
+      <button class="btn btn-sm" onclick="showSubtitleUpload()" style="margin-top:4px">📤 上传字幕</button>`;
+    return;
+  }
+
+  let html = `<table class="sub-table">
+    <tr><th>字幕文件</th><th>大小</th><th>匹配</th></tr>`;
+
+  if (result.matches && result.matches.length > 0) {
+    result.matches.forEach(m => {
+      const matchClass = m.match === 'exact' ? 'match-exact' : m.match.startsWith('fuzzy') ? 'match-fuzzy' : 'match-none';
+      const matchText = m.match === 'exact' ? '✅ 精确' : m.match.startsWith('fuzzy') ? '⚠️ 模糊' : m.match === 'unmatched' ? '❌ 无音频' : '—';
+      html += `<tr>
+        <td>${m.subtitle ? m.subtitle.name : '—'}</td>
+        <td>${m.subtitle ? (m.subtitle.size < 1024 ? m.subtitle.size + 'B' : (m.subtitle.size/1024).toFixed(1) + 'KB') : '—'}</td>
+        <td class="${matchClass}">${m.audio ? m.audio + ' ' : ''}${matchText}</td>
+      </tr>`;
+    });
+  } else {
+    result.subtitles.forEach(s => {
+      html += `<tr>
+        <td>${s.name}</td>
+        <td>${s.size < 1024 ? s.size + 'B' : (s.size/1024).toFixed(1) + 'KB'}</td>
+        <td>—</td>
+      </tr>`;
+    });
+  }
+
+  html += '</table>';
+
+  // Action buttons
+  html += `<div class="action-row" style="margin-top:10px;flex-wrap:wrap">
+    <button class="btn btn-primary btn-sm" onclick="translateSubs()">🌐 AI翻译标题</button>
+    <button class="btn btn-sm" onclick="downloadZip('${rjNumber}')" id="dlBtn">📦 下载音频+字幕</button>
+    <button class="btn btn-danger btn-sm" onclick="deleteSubs()">🗑 删除字幕</button>
+  </div>
+  <div id="dlProgress"></div>`;
+
+  // AI translation options
+  html += `<div class="api-row" style="margin-top:6px">
+    <select id="subApiType" style="padding:4px 8px;background:var(--card);border:1px solid #d9d9d9;border-radius:var(--radius);font-size:11px">
+      <option value="cnb.cool" selected>CNB AI</option>
+      <option value="openrouter">OpenRouter</option>
+    </select>
+    <input type="text" id="subApiKey" placeholder="API Key (留空使用环境变量)" style="flex:1;padding:4px 8px;font-size:11px" />
+    <input type="text" id="subModel" placeholder="模型 (默认 glm-5.1)" style="width:140px;padding:4px 8px;font-size:11px" />
+  </div>`;
+
+  section.innerHTML = html;
+}
+
+async function translateSubs() {
+  if (!selectedFile || !selectedFile.rj_number) { alert('请选择有RJ号的文件'); return; }
+
+  const apiType = document.getElementById('subApiType')?.value || 'cnb.cool';
+  const apiKey = document.getElementById('subApiKey')?.value || '';
+  const model = document.getElementById('subModel')?.value || '';
+
+  if (!confirm('确定要使用AI翻译字幕标题吗？将自动重命名字幕文件。')) return;
+
+  const result = await API.translateSubtitles({
+    rj_number: selectedFile.rj_number,
+    api_type: apiType,
+    api_key: apiKey,
+    model: model,
+  });
+
+  if (result.error) {
+    alert('翻译失败: ' + result.error);
+    return;
+  }
+
+  let msg = '翻译完成！\n';
+  if (result.renamed && result.renamed.length > 0) {
+    result.renamed.forEach(r => { msg += `${r.original} → ${r.translated}\n`; });
+  } else if (result.translations) {
+    Object.entries(result.translations).forEach(([k, v]) => { msg += `${k} → ${v}\n`; });
+  }
+  alert(msg);
+
+  // Reload subtitles
+  await loadSubtitles(selectedFile.rj_number);
+  await refreshFiles();
+}
+
+async function deleteSubs() {
+  if (!selectedFile || !selectedFile.rj_number) return;
+  if (!confirm('确定要删除该RJ号的所有字幕文件吗？')) return;
+
+  const result = await API.deleteSubtitles({ rj_number: selectedFile.rj_number });
+  if (result.error) {
+    alert('删除失败: ' + result.error);
+    return;
+  }
+
+  await loadSubtitles(selectedFile.rj_number);
+  await refreshFiles();
+}
+
+// ---------------------------------------------------------------------------
+// StreamSaver download
+// ---------------------------------------------------------------------------
+async function downloadZip(rjNumber) {
+  const btn = document.getElementById('dlBtn');
+  const progressEl = document.getElementById('dlProgress');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 准备中...'; }
+
+  const url = `/api/download-zip?rj=${rjNumber}`;
+  let filename = `${rjNumber}.zip`;
+
+  try {
+    // Use streamsaver.js to handle large file download
+    const fileStream = streamSaver.createWriteStream(filename);
+    const writer = fileStream.getWriter();
+
+    const response = await fetch(url);
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({ error: '下载失败' }));
+      throw new Error(err.error || `HTTP ${response.status}`);
+    }
+
+    // Get filename from response header
+    const disp = response.headers.get('Content-Disposition');
+    if (disp) {
+      const m = disp.match(/filename="?([^";]+)"?/);
+      if (m) filename = m[1];
+    }
+
+    const contentLength = parseInt(response.headers.get('Content-Length') || '0', 10);
+    let receivedLength = 0;
+    let startTime = Date.now();
+
+    const reader = response.body.getReader();
+
+    // Show progress UI
+    if (progressEl) {
+      progressEl.innerHTML = `<div class="dl-progress">
+        <div class="dl-progress-bar"><div class="dl-progress-fill" id="dlFill" style="width:0%"></div>
+          <div class="dl-progress-text" id="dlText">0%</div>
+        </div>
+        <div class="dl-progress-detail" id="dlDetail">准备下载...</div>
+      </div>`;
+    }
+
+    const pump = async () => {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        await writer.write(value);
+        receivedLength += value.length;
+
+        // Update progress
+        if (contentLength > 0) {
+          const pct = Math.min(100, (receivedLength / contentLength * 100)).toFixed(1);
+          const fill = document.getElementById('dlFill');
+          const text = document.getElementById('dlText');
+          if (fill) fill.style.width = pct + '%';
+          if (text) text.textContent = pct + '%';
+        }
+
+        const detail = document.getElementById('dlDetail');
+        if (detail) {
+          const elapsed = (Date.now() - startTime) / 1000;
+          const speed = elapsed > 0 ? (receivedLength / elapsed / 1024 / 1024).toFixed(1) : '—';
+          const sizeMB = (receivedLength / 1024 / 1024).toFixed(1);
+          const totalMB = contentLength > 0 ? (contentLength / 1024 / 1024).toFixed(1) + ' MB' : '—';
+          detail.textContent = `${sizeMB} / ${totalMB} MB · ${speed} MB/s`;
+        }
+      }
+    };
+
+    await pump();
+    await writer.close();
+
+    // Download complete
+    if (progressEl) {
+      progressEl.innerHTML = `<div class="dl-progress">
+        <div class="dl-progress-bar"><div class="dl-progress-fill" style="width:100%"></div>
+          <div class="dl-progress-text">✅ 完成</div>
+        </div>
+      </div>`;
+      setTimeout(() => { progressEl.innerHTML = ''; }, 3000);
+    }
+
+  } catch (err) {
+    // Fallback: use regular download link
+    console.warn('StreamSaver download failed, falling back to regular download:', err);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    if (progressEl) progressEl.innerHTML = '';
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '📦 下载音频+字幕'; }
+  }
+}
+
+async function batchDownload() {
+  // Collect all RJ numbers that have split audio or subtitles
+  const rjs = [...new Set(files.filter(f => f.rj_number && (f.is_split || f.has_subtitles)).map(f => f.rj_number))];
+  if (rjs.length === 0) {
+    alert('没有可下载的RJ（需要有已分割的音频或字幕）');
+    return;
+  }
+
+  const list = rjs.map(rj => {
+    const f = files.find(f => f.rj_number === rj);
+    const tags = [];
+    if (f.is_split) tags.push('音频');
+    if (f.has_subtitles) tags.push('字幕');
+    return `${rj} (${tags.join('+')})`;
+  }).join('\n');
+
+  if (!confirm(`将下载以下 ${rjs.length} 个RJ的压缩包:\n${list}\n\n是否继续？`)) return;
+
+  // Download each RJ as a separate zip
+  for (let i = 0; i < rjs.length; i++) {
+    const rj = rjs[i];
+    const url = `/api/download-zip?rj=${rj}`;
+    try {
+      const fileStream = streamSaver.createWriteStream(`${rj}.zip`);
+      const writer = fileStream.getWriter();
+      const response = await fetch(url);
+      if (!response.ok) continue;
+      const reader = response.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        await writer.write(value);
+      }
+      await writer.close();
+    } catch (err) {
+      console.warn(`Download ${rj} failed, fallback:`, err);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${rj}.zip`;
+      a.click();
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

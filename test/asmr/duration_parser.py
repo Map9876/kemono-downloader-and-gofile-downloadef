@@ -156,35 +156,84 @@ def _call_ai(
 
 
 def _call_ai_stream(api_url: str, headers: dict, model: str, messages: list[dict], timeout: int = 180) -> str:
-    """调用流式 AI API (SSE)，拼接完整回复文本。"""
+    """调用流式 AI API (SSE)，拼接完整回复文本。
+
+    使用 iter_content(bytes) + 手动按 \\n\\n 分割SSE事件，
+    避免 iter_lines 在 UTF-8 多字节字符跨 chunk 时截断乱码。
+    """
     payload = {
         "model": model,
         "messages": messages,
         "stream": True,
     }
 
+    print(f"[STREAM] URL={api_url}, model={model}, msgs={len(messages)}")
+
     resp = requests.post(api_url, headers=headers, json=payload, timeout=timeout, stream=True)
+    print(f"[STREAM] HTTP {resp.status_code}")
+    if resp.status_code != 200:
+        print(f"[STREAM] 响应前500字: {resp.text[:500]}")
     resp.raise_for_status()
 
+    # 用 bytes 级别拼接，避免 UTF-8 多字节字符被截断
+    buffer = b""
     full_content = []
-    for line in resp.iter_lines(decode_unicode=True):
-        if not line:
-            continue
-        if not line.startswith("data:"):
-            continue
-        data_str = line[5:].strip()
-        if data_str == "[DONE]":
-            break
-        try:
-            chunk = json.loads(data_str)
-            delta = chunk.get("choices", [{}])[0].get("delta", {})
-            content = delta.get("content", "")
-            if content:
-                full_content.append(content)
-        except (json.JSONDecodeError, IndexError, KeyError):
-            continue
+    event_count = 0
+    finish_reason = None
 
-    return "".join(full_content).strip()
+    for chunk_bytes in resp.iter_content(chunk_size=4096):
+        if not chunk_bytes:
+            continue
+        buffer += chunk_bytes
+
+        # SSE 事件以 \n\n 分隔
+        while b"\n\n" in buffer:
+            event_raw, buffer = buffer.split(b"\n\n", 1)
+            event_str = event_raw.decode("utf-8", errors="replace").strip()
+            if not event_str:
+                continue
+
+            # 提取 data: 行
+            data_lines = []
+            for line in event_str.split("\n"):
+                line = line.strip()
+                if line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+
+            if not data_lines:
+                continue
+
+            data_str = data_lines[-1]  # 取最后一个 data 行
+            if data_str == "[DONE]":
+                break
+
+            event_count += 1
+            try:
+                chunk = json.loads(data_str)
+                choice = chunk.get("choices", [{}])[0]
+                delta = choice.get("delta", {})
+                content = delta.get("content", "")
+                if content:
+                    full_content.append(content)
+                fr = choice.get("finish_reason")
+                if fr:
+                    finish_reason = fr
+            except (json.JSONDecodeError, IndexError, KeyError) as e:
+                print(f"[STREAM] 解析异常#{event_count}: {data_str[:150]}, err={e}")
+                continue
+
+    result_text = "".join(full_content).strip()
+    print(f"[STREAM] {event_count}事件, finish={finish_reason}, 内容长度={len(result_text)}")
+    if result_text:
+        print(f"[STREAM] 前200字: {result_text[:200]}")
+    else:
+        print(f"[STREAM] ⚠️ AI返回空内容! finish_reason={finish_reason}")
+
+    # 如果被内容过滤，抛出明确异常
+    if finish_reason == "content_filter":
+        raise ValueError(f"AI 内容安全过滤拒绝响应 (content_filter)。请尝试修改简介文本或换用其他模型。AI返回内容: {result_text[:200]}")
+
+    return result_text
 
 
 def _parse_chapters_json(text: str) -> dict:
@@ -292,6 +341,9 @@ def extract_chapters(
 
     try:
         reply = _call_ai(messages, api_url, api_key, model, extra_headers, api_type=api_type)
+    except ValueError as e:
+        # content_filter 等明确错误，向上抛出
+        raise
     except Exception as e:
         print(f"[AI] 调用失败: {e}")
         return {"language": "", "total_duration": "", "translation_note": "", "chapters": []}
