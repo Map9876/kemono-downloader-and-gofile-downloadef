@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ASMR Audio Splitter</title>
+<style>
+:root {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --card: #f5f5f5;
+  --border: transparent;
+  --text: #1a1a1a;
+  --text2: #666666;
+  --primary: #1677ff;
+  --primary-dim: #1677ff;
+  --success: #52c41a;
+  --warning: #faad14;
+  --danger: #ff4d4f;
+  --info: #69b1ff;
+  --radius: 0px;
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); min-height:100vh; }
+
+/* Layout */
+.app { display:flex; flex-direction:column; height:100vh; }
+header { display:flex; align-items:center; justify-content:space-between; padding:12px 20px; background:var(--surface); border-bottom:1px solid #e8e8e8; }
+header h1 { font-size:18px; font-weight:600; color:var(--text); }
+header h1 span { color:var(--primary); }
+.header-actions { display:flex; gap:8px; }
+
+main { display:flex; flex:1; overflow:hidden; }
+.file-list { width:380px; min-width:280px; border-right:1px solid #e8e8e8; overflow-y:auto; background:var(--surface); }
+.detail-panel { flex:1; overflow-y:auto; padding:24px; }
+
+/* Buttons */
+.btn { display:inline-flex; align-items:center; gap:6px; padding:7px 14px; border:1px solid #d9d9d9; border-radius:var(--radius); background:var(--card); color:var(--text); font-size:13px; cursor:pointer; transition:all .15s; }
+.btn:hover { border-color:#bbb; background:#e8e8e8; }
+.btn-primary { background:var(--primary-dim); border-color:var(--primary-dim); color:#fff; }
+.btn-primary:hover { background:#4096ff; border-color:#4096ff; }
+.btn-success { background:#52c41a; border-color:#52c41a; color:#fff; }
+.btn-success:hover { background:#73d13d; }
+.btn-danger { background:#ff4d4f; border-color:#ff4d4f; color:#fff; }
+.btn-danger:hover { background:#ff7875; }
+.btn-sm { padding:4px 10px; font-size:12px; }
+.btn:disabled { opacity:.5; cursor:not-allowed; }
+
+/* File list */
+.list-header { padding:12px 16px; font-size:13px; color:var(--text2); border-bottom:1px solid #e8e8e8; display:flex; justify-content:space-between; align-items:center; }
+.file-item { display:flex; align-items:center; gap:12px; padding:12px 16px; cursor:pointer; border-bottom:1px solid #e8e8e8; transition:background .1s; }
+.file-item:hover { background:var(--card); }
+.file-item.active { background:#e6f4ff; border-left:3px solid var(--primary); }
+.file-icon { font-size:20px; flex-shrink:0; }
+.file-info { flex:1; min-width:0; }
+.file-name { font-size:13px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.file-meta { font-size:11px; color:var(--text2); margin-top:2px; display:flex; gap:8px; align-items:center; }
+.badge { display:inline-block; padding:1px 6px; border-radius:0px; font-size:10px; font-weight:600; }
+.badge-rj { background:#e6f4ff; color:var(--primary); }
+.badge-split { background:#f6ffed; color:#52c41a; }
+.badge-pending { background:#fffbe6; color:#d48806; }
+
+/* Detail panel */
+.empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:var(--text2); }
+.empty-state svg { width:64px; height:64px; margin-bottom:16px; opacity:.4; }
+.empty-state p { font-size:14px; }
+
+.detail-card { background:var(--surface); border:none; border-radius:var(--radius); padding:20px; margin-bottom:16px; }
+.detail-card h2 { font-size:16px; margin-bottom:12px; color:var(--text); }
+.detail-card h3 { font-size:14px; margin:16px 0 8px; color:var(--text2); }
+
+.info-grid { display:grid; grid-template-columns:100px 1fr; gap:8px 12px; font-size:13px; }
+.info-label { color:var(--text2); }
+.info-value { color:var(--text); word-break:break-all; }
+
+/* Extract section */
+.extract-section { margin-top:16px; }
+.method-tabs { display:flex; gap:4px; margin-bottom:12px; }
+.method-tab { padding:6px 12px; border-radius:var(--radius); background:var(--card); border:1px solid #d9d9d9; color:var(--text2); font-size:12px; cursor:pointer; transition:all .15s; }
+.method-tab.active { background:var(--primary-dim); border-color:var(--primary-dim); color:#fff; }
+
+textarea { width:100%; min-height:120px; padding:10px; background:var(--card); border:1px solid #d9d9d9; border-radius:var(--radius); color:var(--text); font-size:13px; font-family:monospace; resize:vertical; }
+textarea:focus { outline:none; border-color:var(--primary); }
+
+.api-row { display:flex; gap:8px; margin-top:8px; align-items:center; }
+.api-row input { flex:1; padding:6px 10px; background:var(--card); border:1px solid #d9d9d9; border-radius:var(--radius); color:var(--text); font-size:12px; }
+.api-row input:focus { outline:none; border-color:var(--primary); }
+
+.action-row { display:flex; gap:8px; margin-top:12px; }
+
+/* Chapters preview */
+.chapters-preview { margin-top:16px; }
+.chapters-table { width:100%; border-collapse:collapse; font-size:13px; }
+.chapters-table th { text-align:left; padding:8px 10px; background:var(--card); color:var(--text2); font-weight:500; border-bottom:1px solid #e8e8e8; }
+.chapters-table td { padding:6px 10px; border-bottom:1px solid #e8e8e8; }
+.chapters-table tr:hover td { background:var(--card); }
+
+/* Split files */
+.split-files { margin-top:8px; }
+.split-file { display:flex; align-items:center; gap:8px; padding:4px 0; font-size:12px; color:var(--text2); }
+.split-file::before { content:"♪"; color:var(--success); }
+
+/* Progress */
+.progress-bar { height:4px; background:var(--card); border-radius:0px; margin-top:8px; overflow:hidden; }
+.progress-fill { height:100%; background:var(--primary); border-radius:0px; transition:width .3s; }
+
+/* Empty file list */
+.empty-list { padding:40px 20px; text-align:center; color:var(--text2); font-size:13px; }
+
+/* Responsive */
+@media (max-width:768px) {
+  main { flex-direction:column; }
+  .file-list { width:100%; max-height:40vh; border-right:none; border-bottom:1px solid var(--border); }
+  .detail-panel { padding:16px; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>🎵 <span>ASMR</span> Audio Splitter</h1>
+    <div class="header-actions">
+      <button class="btn btn-sm" onclick="refreshFiles()">🔄 刷新</button>
+    </div>
+  </header>
+  <main>
+    <aside class="file-list" id="fileList">
+      <div class="list-header">
+        <span id="fileCount">加载中...</span>
+      </div>
+      <div id="fileItems"></div>
+    </aside>
+    <section class="detail-panel" id="detailPanel">
+      <div class="empty-state">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+        <p>选择左侧音频文件开始操作</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+let files = [];
+let selectedFile = null;
+let extractedChapters = null;
+let currentMethod = 'regex';
+let splitTaskId = null;
+let pollTimer = null;
+
+// ---------------------------------------------------------------------------
+// API
+// ---------------------------------------------------------------------------
+const API = {
+  async getFiles() { const r = await fetch('/api/files'); return r.json(); },
+  async extract(data) { const r = await fetch('/api/extract', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
+  async split(data) { const r = await fetch('/api/split', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
+  async taskStatus(id) { const r = await fetch(`/api/task/${id}`); return r.json(); },
+  async deleteSplit(data) { const r = await fetch('/api/delete-split', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
+  async audioInfo(data) { const r = await fetch('/api/audio-info', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}); return r.json(); },
+};
+
+// ---------------------------------------------------------------------------
+// File list
+// ---------------------------------------------------------------------------
+async function refreshFiles() {
+  files = await API.getFiles();
+  renderFileList();
+  if (selectedFile) {
+    // Re-find the selected file in the updated list
+    const updated = files.find(f => f.path === selectedFile.path);
+    if (updated) {
+      selectedFile = updated;
+      renderDetail();
+    } else {
+      selectedFile = null;
+      renderDetail();
+    }
+  }
+}
+
+function renderFileList() {
+  const container = document.getElementById('fileItems');
+  const countEl = document.getElementById('fileCount');
+  countEl.textContent = `共 ${files.length} 个文件`;
+
+  if (files.length === 0) {
+    container.innerHTML = '<div class="empty-list">暂无音频文件<br>请先使用 CLI 下载音频到 downloads/ 目录</div>';
+    return;
+  }
+
+  container.innerHTML = files.map(f => `
+    <div class="file-item ${selectedFile && selectedFile.path === f.path ? 'active' : ''}"
+         onclick="selectFile('${f.path}')">
+      <div class="file-icon">${f.is_split ? '✅' : '💿'}</div>
+      <div class="file-info">
+        <div class="file-name" title="${f.filename}">${f.title || f.filename}</div>
+        <div class="file-meta">
+          ${f.rj_number ? `<span class="badge badge-rj">${f.rj_number}</span>` : ''}
+          ${f.is_split ? `<span class="badge badge-split">已分割(${f.split_count})</span>` : '<span class="badge badge-pending">待处理</span>'}
+          <span>${f.size_mb} MB</span>
+        </div>
+      </div>
+    </div>
+  `).join('');
+}
+
+function selectFile(path) {
+  selectedFile = files.find(f => f.path === path);
+  extractedChapters = null;
+  renderFileList();
+  renderDetail();
+}
+
+// ---------------------------------------------------------------------------
+// Detail panel
+// ---------------------------------------------------------------------------
+function renderDetail() {
+  const panel = document.getElementById('detailPanel');
+
+  if (!selectedFile) {
+    panel.innerHTML = `<div class="empty-state">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+      <p>选择左侧音频文件开始操作</p>
+    </div>`;
+    return;
+  }
+
+  const f = selectedFile;
+  let html = '';
+
+  // File info card
+  html += `<div class="detail-card">
+    <h2>📁 ${f.title || f.filename}</h2>
+    <div class="info-grid">
+      <span class="info-label">文件名</span><span class="info-value">${f.filename}</span>
+      <span class="info-label">RJ 号</span><span class="info-value">${f.rj_number || '未知'}</span>
+      <span class="info-label">大小</span><span class="info-value">${f.size_mb} MB</span>
+      <span class="info-label">修改时间</span><span class="info-value">${f.modified}</span>
+      <span class="info-label">状态</span><span class="info-value">${f.is_split ? `<span class="badge badge-split">已分割 (${f.split_count} 个文件)</span>` : '<span class="badge badge-pending">待处理</span>'}</span>
+      ${f.has_meta ? `<span class="info-label">元数据</span><span class="info-value">✅ 已保存</span>` : ''}
+    </div>`;
+
+  // Split files list
+  if (f.is_split && f.split_files.length > 0) {
+    html += `<h3>已分割文件</h3><div class="split-files">`;
+    f.split_files.forEach(sf => { html += `<div class="split-file">${sf}</div>`; });
+    html += `</div>`;
+    html += `<div class="action-row" style="margin-top:12px">
+      <button class="btn btn-danger btn-sm" onclick="deleteSplit()">🗑 删除分割输出</button>
+    </div>`;
+  }
+
+  html += `</div>`;
+
+  // Extract + Split card (only if not already split)
+  if (!f.is_split) {
+    html += `<div class="detail-card">
+      <h2>✂️ 提取章节 & 分割</h2>
+
+      <div class="method-tabs">
+        <div class="method-tab ${currentMethod==='regex'?'active':''}" onclick="setMethod('regex')">正则提取</div>
+        <div class="method-tab ${currentMethod==='ai'?'active':''}" onclick="setMethod('ai')">AI 提取</div>
+        <div class="method-tab ${currentMethod==='manual'?'active':''}" onclick="setMethod('manual')">手动输入</div>
+      </div>
+
+      <textarea id="extractText" placeholder="${getPlaceholder()}" rows="8"></textarea>
+
+      ${currentMethod === 'ai' ? `
+      <div class="api-row">
+        <select id="apiType" onchange="onApiTypeChange()" style="padding:6px 10px;background:var(--card);border:1px solid #d9d9d9;border-radius:var(--radius);color:var(--text);font-size:12px;">
+          <option value="cnb.cool" selected>CNB AI (环境变量)</option>
+          <option value="openrouter">OpenRouter</option>
+        </select>
+        <input type="text" id="apiKey" placeholder="API Key (CNB 自动读取 CNB_TOKEN 环境变量)" style="flex:1" />
+        <input type="text" id="modelName" placeholder="模型 (默认 glm-5.1)" style="width:180px" />
+      </div>` : ''}
+
+      <div class="action-row">
+        <button class="btn btn-primary" onclick="doExtract()" id="extractBtn">🔍 提取章节</button>
+        ${extractedChapters ? `<button class="btn btn-success" onclick="doSplit()">✂️ 确认分割</button>` : ''}
+      </div>
+
+      ${extractedChapters ? renderChaptersPreview() : ''}
+    </div>`;
+  }
+
+  // Task progress
+  if (splitTaskId) {
+    html += `<div class="detail-card" id="taskCard">
+      <h2>⏳ 分割进度</h2>
+      <p id="taskProgress">处理中...</p>
+      <div class="progress-bar"><div class="progress-fill" id="taskProgressFill" style="width:0%"></div></div>
+    </div>`;
+  }
+
+  panel.innerHTML = html;
+}
+
+function getPlaceholder() {
+  if (currentMethod === 'regex') return '粘贴 Track 列表，如:\nTrack00_标题朗读 (02:51)\nTrack01_好色并不是什么羞耻的事 (23:09)';
+  if (currentMethod === 'ai') return '粘贴 DLSite 作品简介，AI 将自动提取章节信息和翻译';
+  return '手动输入时长，每行一个，如:\n3:01\n6:09 标题2\n22:20 标题3';
+}
+
+function setMethod(m) {
+  currentMethod = m;
+  extractedChapters = null;
+  renderDetail();
+}
+
+function onApiTypeChange() {
+  const sel = document.getElementById('apiType');
+  const keyEl = document.getElementById('apiKey');
+  const modelEl = document.getElementById('modelName');
+  if (!sel) return;
+  if (sel.value === 'cnb.cool') {
+    if (keyEl) keyEl.placeholder = 'API Key (CNB 自动读取 CNB_TOKEN 环境变量)';
+    if (modelEl) modelEl.placeholder = '模型 (默认 glm-5.1)';
+  } else {
+    if (keyEl) keyEl.placeholder = 'OpenRouter API Key (或设置 OPENROUTER_API_KEY 环境变量)';
+    if (modelEl) modelEl.placeholder = '模型: xiaomi/mimo-v2-pro';
+  }
+}
+
+function renderChaptersPreview() {
+  if (!extractedChapters || !extractedChapters.chapters || extractedChapters.chapters.length === 0) {
+    return '<p style="color:var(--warning);margin-top:8px;font-size:13px">未提取到章节信息</p>';
+  }
+
+  const chs = extractedChapters.chapters;
+  let note = '';
+  if (extractedChapters.translation_note) note = `<p style="color:var(--text2);font-size:12px;margin-bottom:8px">${extractedChapters.translation_note}</p>`;
+
+  let table = `<table class="chapters-table">
+    <tr><th>#</th><th>Track</th><th>标题</th><th>时长</th></tr>`;
+  chs.forEach(ch => {
+    table += `<tr>
+      <td>${ch.index}</td>
+      <td>${ch.original_id || '-'}</td>
+      <td>${ch.title}</td>
+      <td>${ch.duration}</td>
+    </tr>`;
+  });
+  table += '</table>';
+
+  return `<div class="chapters-preview">${note}${table}
+    <p style="color:var(--text2);font-size:12px;margin-top:8px">共 ${chs.length} 个章节</p>
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+async function doExtract() {
+  const text = document.getElementById('extractText').value;
+  if (!text.trim()) { alert('请输入文本'); return; }
+
+  const btn = document.getElementById('extractBtn');
+  btn.disabled = true;
+  btn.textContent = '提取中...';
+
+  const data = { text, method: currentMethod };
+  if (currentMethod === 'ai') {
+    const apiTypeEl = document.getElementById('apiType');
+    const apiKeyEl = document.getElementById('apiKey');
+    const modelEl = document.getElementById('modelName');
+    if (apiTypeEl) data.api_type = apiTypeEl.value;
+    if (apiKeyEl && apiKeyEl.value) data.api_key = apiKeyEl.value;
+    if (modelEl && modelEl.value) data.model = modelEl.value;
+  }
+
+  const result = await API.extract(data);
+
+  if (result.error) {
+    alert('提取失败: ' + result.error);
+    btn.disabled = false;
+    btn.textContent = '🔍 提取章节';
+    return;
+  }
+
+  extractedChapters = result;
+  btn.disabled = false;
+  btn.textContent = '🔍 提取章节';
+  renderDetail();
+}
+
+async function doSplit() {
+  if (!extractedChapters || !extractedChapters.chapters || extractedChapters.chapters.length === 0) {
+    alert('请先提取章节'); return;
+  }
+  if (!selectedFile) { alert('请选择文件'); return; }
+
+  const durations = extractedChapters.chapters.map(ch => ch.duration);
+  const chapterTitles = extractedChapters.chapters.map(ch => ch.title);
+
+  const result = await API.split({
+    audio_path: selectedFile.path,
+    durations,
+    chapter_titles: chapterTitles,
+    rj_number: selectedFile.rj_number || '',
+    title: selectedFile.title || '',
+  });
+
+  if (result.error) {
+    alert('分割失败: ' + result.error);
+    return;
+  }
+
+  splitTaskId = result.task_id;
+  extractedChapters = null;
+  renderDetail();
+  startPolling();
+}
+
+function startPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    if (!splitTaskId) { clearInterval(pollTimer); return; }
+    const task = await API.taskStatus(splitTaskId);
+    const progressEl = document.getElementById('taskProgress');
+    const fillEl = document.getElementById('taskProgressFill');
+    if (progressEl) progressEl.textContent = task.progress || task.status;
+    if (fillEl) {
+      if (task.status === 'completed') fillEl.style.width = '100%';
+      else if (task.status === 'running') fillEl.style.width = '50%';
+      else if (task.status === 'failed') fillEl.style.width = '100%';
+    }
+
+    if (task.status === 'completed' || task.status === 'failed') {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      splitTaskId = null;
+      // Refresh file list after a short delay
+      setTimeout(() => refreshFiles(), 1000);
+    }
+  }, 1000);
+}
+
+async function deleteSplit() {
+  if (!selectedFile || !selectedFile.split_dir) return;
+  if (!confirm('确定要删除分割输出吗？此操作不可恢复。')) return;
+
+  const result = await API.deleteSplit({
+    split_dir: selectedFile.split_dir,
+    audio_path: selectedFile.path,
+  });
+
+  if (result.error) {
+    alert('删除失败: ' + result.error);
+    return;
+  }
+
+  await refreshFiles();
+}
+
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
+refreshFiles();
+</script>
+</body>
+</html>

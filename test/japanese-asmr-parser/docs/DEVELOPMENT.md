@@ -578,64 +578,103 @@ japanese-asmr-parser 的 `--split` 使用页面内置章节；pipeline.py 使用
 
 ---
 
-## 8. 未来规划
+## 8. Web 智能分割界面（已实现）
 
-### 8.1 Web 智能分割界面
+### 8.1 概述
 
-**目标**：搭建一个 Web 界面，流程如下：
+Web 界面位于 `/workspace/test/japanese-asmr-parser/web/`，基于 Flask 构建。
 
-1. **自动扫描**：扫描 `/workspace/test/japanese-asmr-parser/downloads/` 下的音频文件
-2. **用户输入**：用户粘贴时长文本（或时长+标题），AI 提取后调用分割
-3. **输出规范**：分割到对应 RJ 号文件夹路径下
-4. **去重保护**：如果大音频已有子音频文件夹（说明已处理过），网页上不再允许处理
+**启动方式**：
 
-### 8.2 元数据存储规范
+```bash
+cd /workspace/test/japanese-asmr-parser/web
+source .venv/bin/activate
+python app.py
+# 打开 http://localhost:5000
+```
 
-下载时顺带存储元数据到音频文件夹内：
+**功能**：
+
+1. **自动扫描**：扫描 `downloads/` 下的音频文件，显示 RJ 号、标题、大小、状态
+2. **三种提取模式**：
+   - **正则提取**：粘贴 Track 列表，正则匹配 `Track00_标题 (02:51)` 格式
+   - **AI 提取**：粘贴 DLSite 作品简介，AI 自动提取章节 + 翻译（需 API Key）
+   - **手动输入**：每行一个时长，如 `3:01` 或 `3:01 标题`
+3. **分割**：提取后一键分割，自动命名输出文件
+4. **去重保护**：已分割的文件不再显示处理按钮，需先删除旧输出才可重新处理
+5. **元数据保存**：分割时自动生成 `.meta.json`
+
+### 8.2 项目结构
+
+```
+web/
+├── app.py              # Flask 后端
+├── .venv/              # Python 虚拟环境
+├── requirements.txt    # Web 依赖 (flask)
+└── templates/
+    └── index.html      # 单页前端（暗色主题）
+```
+
+### 8.3 API 端点
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/files` | 扫描并列出所有音频文件 |
+| POST | `/api/extract` | 从文本提取章节（method: regex/ai/manual） |
+| POST | `/api/split` | 启动后台分割任务 |
+| GET | `/api/task/<id>` | 查询任务进度 |
+| POST | `/api/delete-split` | 删除分割输出 + meta.json |
+| POST | `/api/audio-info` | 获取音频时长（ffprobe） |
+
+### 8.4 元数据存储规范
+
+分割时自动保存 `.meta.json` 到音频文件旁：
 
 ```json
 {
   "rj_number": "RJ01609913",
   "title": "搾精士さんのミルキングパーラー6",
-  "chapters": [
-    {"title": "章节1", "start_time": "00:00:00", "start_seconds": 0},
-    {"title": "章节2", "start_time": "00:13:29", "start_seconds": 809}
-  ]
+  "split_time": "2026-05-13T08:00:00",
+  "durations": ["02:51", "23:09", "21:45"],
+  "chapters": ["标题朗读", "好色并不是什么羞耻的事", "童贞毕业是人生大事"],
+  "output_dir": "/path/to/RJ01609913_标题/",
+  "output_files": ["001_Track00_标题朗读.m4a", "002_Track01_好色.m4a"]
 }
 ```
 
-### 8.3 文件命名改进
+### 8.5 文件命名
 
-**当前**：`RJ01609913.m4a`（仅 RJ 号）
+- 下载的大文件：`RJ01609913_标题.m4a`
+- 元数据：`RJ01609913_标题.meta.json`
+- 分割输出文件夹：`RJ01609913_标题/`
+  - `001_Track00_标题朗读.m4a`
+  - `002_Track01_标题2.m4a`
 
-**目标**：`RJ01609913_搾精士さんのミルキングパーラー6.m4a`（RJ号+标题）
-
-这样更直观，Web 界面也能同时显示 RJ 号和标题。
-
-### 8.4 多模块输入输出路径规范
+### 8.6 多模块输入输出路径规范
 
 ```
 /workspace/test/japanese-asmr-parser/downloads/
 ├── RJ01609913_标题.m4a              # 大音频文件（下载产物）
 ├── RJ01609913_标题.meta.json        # 元数据（标题+章节时长）
 └── RJ01609913_标题/                 # 分割后的子音频（如有则已处理过）
-    ├── 001_章节1.mp3
-    ├── 002_章节2.mp3
+    ├── 001_Track00_标题朗读.m4a
+    ├── 001_Track01_好色.m4a
     └── ...
 ```
 
 **规则**：
-- 存在 `RJ号_标题/` 文件夹 = 已处理，Web 界面不再显示处理按钮
+- 存在 `RJ号_标题/` 文件夹且非空 = 已处理，Web 界面不再显示处理按钮
 - `.meta.json` 存储元数据，供 Web 界面读取
 - Web 界面显示 RJ 号 + 标题，更加可视化
 
-### 8.5 DLSite 网络问题的替代方案
+### 8.7 DLSite 网络问题的替代方案
 
 当前 `pipeline.py` 依赖 DLSite 获取元数据，但 DLSite 有网络问题不够灵活。
 
-**替代方案**：
-- Web 界面让用户直接粘贴时长文本
-- AI 从粘贴的文本中提取时长和标题
+**Web 界面替代方案**（已实现）：
+- 正则提取：粘贴 Track 列表直接匹配
+- AI 提取：粘贴任意文本，AI 自动提取章节和翻译
+- 手动输入：直接输入时长列表
 - 不依赖 DLSite，更加灵活
 
 ---

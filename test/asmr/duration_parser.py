@@ -13,6 +13,7 @@ AI 调用方式与 /workspace/chat.py 一致。
 """
 
 import json
+import os
 import re
 import requests
 
@@ -21,6 +22,38 @@ DEFAULT_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_API_KEY = ""  # 请填入你的 API Key，或通过环境变量 OPENROUTER_API_KEY 设置
 DEFAULT_MODEL = "xiaomi/mimo-v2-pro"
 DEFAULT_EXTRA_HEADERS = '{"HTTP-Referer":"https://openclaw.ai","X-OpenRouter-Title":"ASMR-Toolkit"}'
+
+
+def _resolve_api_config(api_type: str = "", api_url: str = "", api_key: str = "", model: str = "", extra_headers: str = "") -> tuple[str, str, str, str]:
+    """根据 api_type 解析 API 配置，返回 (api_url, api_key, model, extra_headers)。
+
+    支持的 api_type:
+      - "cnb" / "cnb.cool": 使用 CNB AI IDE API
+        endpoint: https://api.cnb.cool/{CNB_REPO_SLUG_LOWERCASE}/-/ai-ide/v2/chat/completions
+        api_key:  从 CNB_TOKEN 环境变量获取
+        model:    默认 glm-5.1
+      - "" / "openrouter": 使用 OpenRouter API (默认)
+    """
+    api_type = (api_type or "").strip().lower()
+
+    if api_type in ("cnb", "cnb.cool"):
+        repo_slug = os.environ.get("CNB_REPO_SLUG_LOWERCASE", "")
+        if not repo_slug:
+            raise ValueError("api_type=cnb.cool 但未设置 CNB_REPO_SLUG_LOWERCASE 环境变量")
+        url = f"https://api.cnb.cool/{repo_slug}/-/ai-ide/v2/chat/completions"
+        key = api_key or os.environ.get("CNB_TOKEN", "")
+        if not key:
+            raise ValueError("api_type=cnb.cool 但未设置 CNB_TOKEN 环境变量")
+        mdl = model or "glm-5.1"
+        hdrs = extra_headers or "{}"
+        return url, key, mdl, hdrs
+
+    # 默认: openrouter
+    url = api_url or DEFAULT_API_URL
+    key = api_key or DEFAULT_API_KEY
+    mdl = model or DEFAULT_MODEL
+    hdrs = extra_headers or DEFAULT_EXTRA_HEADERS
+    return url, key, mdl, hdrs
 
 CHAPTER_PROMPT = """你是一个ASMR作品信息提取和翻译助手。请完成以下任务：
 
@@ -85,16 +118,31 @@ def _call_ai(
     api_key: str = DEFAULT_API_KEY,
     model: str = DEFAULT_MODEL,
     extra_headers: str = DEFAULT_EXTRA_HEADERS,
+    api_type: str = "",
     timeout: int = 180,
 ) -> str:
-    """调用 AI API（非流式），返回完整回复文本。"""
-    if not api_key:
-        import os
-        api_key = os.environ.get("OPENROUTER_API_KEY", "")
-    if not api_key:
-        raise ValueError("未设置 API Key。请设置环境变量 OPENROUTER_API_KEY 或传入 api_key 参数。")
+    """调用 AI API，返回完整回复文本。CNB API 使用流式请求。"""
+    # 如果指定了 api_type，则由 _resolve_api_config 统一解析
+    is_cnb = False
+    if api_type:
+        api_url, api_key, model, extra_headers = _resolve_api_config(
+            api_type=api_type, api_url=api_url, api_key=api_key, model=model, extra_headers=extra_headers
+        )
+        is_cnb = api_type.strip().lower() in ("cnb", "cnb.cool")
+    else:
+        # 兼容旧行为：从环境变量 fallback
+        if not api_key:
+            api_key = os.environ.get("OPENROUTER_API_KEY", "")
+        if not api_key:
+            raise ValueError("未设置 API Key。请设置环境变量 OPENROUTER_API_KEY 或传入 api_key 参数。")
 
     headers = _build_headers(api_key, extra_headers)
+
+    if is_cnb:
+        # CNB AI IDE API requires streaming
+        return _call_ai_stream(api_url, headers, model, messages, timeout)
+
+    # 非流式请求 (OpenRouter 等)
     payload = {
         "model": model,
         "messages": messages,
@@ -105,6 +153,38 @@ def _call_ai(
     resp.raise_for_status()
     data = resp.json()
     return data["choices"][0]["message"]["content"].strip()
+
+
+def _call_ai_stream(api_url: str, headers: dict, model: str, messages: list[dict], timeout: int = 180) -> str:
+    """调用流式 AI API (SSE)，拼接完整回复文本。"""
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": True,
+    }
+
+    resp = requests.post(api_url, headers=headers, json=payload, timeout=timeout, stream=True)
+    resp.raise_for_status()
+
+    full_content = []
+    for line in resp.iter_lines(decode_unicode=True):
+        if not line:
+            continue
+        if not line.startswith("data:"):
+            continue
+        data_str = line[5:].strip()
+        if data_str == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data_str)
+            delta = chunk.get("choices", [{}])[0].get("delta", {})
+            content = delta.get("content", "")
+            if content:
+                full_content.append(content)
+        except (json.JSONDecodeError, IndexError, KeyError):
+            continue
+
+    return "".join(full_content).strip()
 
 
 def _parse_chapters_json(text: str) -> dict:
@@ -180,6 +260,7 @@ def extract_chapters(
     api_key: str = DEFAULT_API_KEY,
     model: str = DEFAULT_MODEL,
     extra_headers: str = DEFAULT_EXTRA_HEADERS,
+    api_type: str = "",
 ) -> dict:
     """用 AI 从作品简介中提取章节信息和翻译。
 
@@ -189,6 +270,7 @@ def extract_chapters(
         api_key: API密钥
         model: 模型名
         extra_headers: 额外请求头JSON
+        api_type: API类型，"cnb"/"cnb.cool" 使用 CNB AI IDE API，其他使用 OpenRouter
 
     Returns:
         包含章节信息的字典:
@@ -209,7 +291,7 @@ def extract_chapters(
     messages = [{"role": "user", "content": prompt}]
 
     try:
-        reply = _call_ai(messages, api_url, api_key, model, extra_headers)
+        reply = _call_ai(messages, api_url, api_key, model, extra_headers, api_type=api_type)
     except Exception as e:
         print(f"[AI] 调用失败: {e}")
         return {"language": "", "total_duration": "", "translation_note": "", "chapters": []}
