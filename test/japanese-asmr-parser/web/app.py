@@ -445,28 +445,45 @@ def _translate_subtitle_titles(rj_number: str, api_type: str = "", api_key: str 
         return {"error": str(e)}
 
 
+def _find_split_dir_by_rj(rj: str, parent: Path) -> str | None:
+    """通过 RJ 号查找分割目录，支持两种方式：
+    
+    1) 目录名包含 RJ 号
+    2) 通过 .meta.json 反查 RJ 号（文件名不含 RJ 号的情况）
+    """
+    # 1) 目录名包含 RJ 号
+    for d in parent.iterdir():
+        if d.is_dir() and rj in d.name and any(d.iterdir()):
+            return str(d)
+    # 2) 遍历音频文件的 meta.json，匹配 RJ 号
+    for f in parent.iterdir():
+        if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS:
+            meta = _read_meta(f.stem, parent)
+            if meta and meta.get("rj_number") == rj:
+                # 找到对应音频文件，再查找其分割目录
+                split_dir = _find_split_dir(f.stem, rj, parent)
+                if split_dir:
+                    return split_dir
+    return None
+
+
 def _create_download_zip(rj_numbers: list[str]) -> bytes:
-    """Create a zip containing audio + subtitle files for given RJ numbers (in memory)."""
+    """在内存中创建包含音频+字幕的 zip 包。"""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for rj in rj_numbers:
-            # Find split dir for this RJ
-            split_dir = None
+            # 查找该 RJ 号的分割目录
             dl = Path(DOWNLOADS_DIR)
-            if dl.exists():
-                for d in dl.iterdir():
-                    if d.is_dir() and rj in d.name:
-                        split_dir = d
-                        break
+            split_dir = _find_split_dir_by_rj(rj, dl) if dl.exists() else None
 
-            # Add audio files
-            if split_dir and split_dir.exists():
-                for f in sorted(split_dir.iterdir()):
+            # 添加音频文件
+            if split_dir and Path(split_dir).exists():
+                for f in sorted(Path(split_dir).iterdir()):
                     if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS:
                         arcname = f"{rj}/{f.name}"
                         zf.write(f, arcname)
 
-            # Add subtitle files
+            # 添加字幕文件
             sub_dir = Path(SUBTITLES_DIR) / rj
             if sub_dir.exists():
                 for f in sorted(sub_dir.iterdir()):
@@ -478,10 +495,9 @@ def _create_download_zip(rj_numbers: list[str]) -> bytes:
 
 
 def _stream_download_zip(rj_numbers: list[str]):
-    """Generator that yields zip chunks for streaming download.
+    """生成 zip 流式下载的迭代器。
 
-    Uses a temp file so Content-Length can be provided for progress tracking,
-    then streams in 64KB chunks and cleans up the temp file.
+    先写入临时文件以获取 Content-Length，再以 64KB 块流式输出，完成后清理。
     """
     fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(fd)
@@ -489,23 +505,18 @@ def _stream_download_zip(rj_numbers: list[str]):
     try:
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for rj in rj_numbers:
-                # Find split dir for this RJ
-                split_dir = None
+                # 查找该 RJ 号的分割目录
                 dl = Path(DOWNLOADS_DIR)
-                if dl.exists():
-                    for d in dl.iterdir():
-                        if d.is_dir() and rj in d.name:
-                            split_dir = d
-                            break
+                split_dir = _find_split_dir_by_rj(rj, dl) if dl.exists() else None
 
-                # Add audio files
-                if split_dir and split_dir.exists():
-                    for f in sorted(split_dir.iterdir()):
+                # 添加音频文件
+                if split_dir and Path(split_dir).exists():
+                    for f in sorted(Path(split_dir).iterdir()):
                         if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS:
                             arcname = f"{rj}/{f.name}"
                             zf.write(f, arcname)
 
-                # Add subtitle files
+                # 添加字幕文件
                 sub_dir = Path(SUBTITLES_DIR) / rj
                 if sub_dir.exists():
                     for f in sorted(sub_dir.iterdir()):
@@ -513,7 +524,7 @@ def _stream_download_zip(rj_numbers: list[str]):
                             arcname = f"{rj}/{f.name}"
                             zf.write(f, arcname)
 
-        # Stream the temp file in chunks
+        # 以 64KB 块流式输出临时文件
         try:
             with open(tmp_path, "rb") as fp:
                 while True:
@@ -610,7 +621,7 @@ def scan_downloads() -> list[dict]:
 def do_split(task_id: str, audio_path: str, durations: list[str],
              output_dir: str, chapter_titles: list[str] | None,
              rj_number: str | None, title: str):
-    """Execute split in a background thread."""
+    """后台线程中执行分割。"""
     try:
         from asmr.audio_splitter import split_mp3 as _split_mp3
         from asmr.duration_parser import generate_filename
@@ -1012,10 +1023,9 @@ def rename_subtitles():
 
 @app.route("/api/download-zip")
 def download_zip():
-    """Download a zip containing audio + subtitles for given RJ numbers.
+    """下载包含音频+字幕的 zip 包。
 
-    Uses streaming response with Content-Length for progress tracking.
-    Supports streamsaver.js on the client side for large file handling.
+    支持流式响应（Content-Length），客户端可用 streamsaver.js 处理大文件。
     """
     rj_param = request.args.get("rj", "")
     if not rj_param:
@@ -1038,16 +1048,12 @@ def download_zip():
     try:
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for rj in rj_numbers:
-                split_dir = None
                 dl = Path(DOWNLOADS_DIR)
-                if dl.exists():
-                    for d in dl.iterdir():
-                        if d.is_dir() and rj in d.name:
-                            split_dir = d
-                            break
+                split_dir = _find_split_dir_by_rj(rj, dl) if dl.exists() else None
 
-                if split_dir and split_dir.exists():
-                    for f in sorted(split_dir.iterdir()):
+                if split_dir:
+                    split_path = Path(split_dir)
+                    for f in sorted(split_path.iterdir()):
                         if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS:
                             zf.write(f, f"{rj}/{f.name}")
 
@@ -1349,10 +1355,10 @@ def _do_hls_download(task_id: str, m3u8_url: str, output_path: str, rj_number: s
 
 @app.route("/api/download-full", methods=["POST"])
 def download_full():
-    """Full pipeline: parse page → download audio → split by chapters → save metadata.
+    """完整流程：解析页面 → 下载音频 → 按章节分割 → 保存元数据。
 
-    This is a long-running operation that runs in a background thread.
-    Uses the CLI module's parse_page() + download + split logic.
+    耗时操作，在后台线程中运行。
+    使用 CLI 模块的 parse_page() + 下载 + 分割逻辑。
     """
     data = request.json or {}
     url = data.get("url", "").strip()
@@ -1381,19 +1387,19 @@ def download_full():
 
 
 def _do_full_download(task_id: str, url: str, do_split: bool):
-    """Full download pipeline in a background thread.
+    """后台线程中的完整下载流程。
 
-    1. parse_page(url) — fetch & parse, get AsmrPage
-    2. download_audio_files() — download audio (N_m3u8DL-RE / Python fallback)
-    3. split_by_chapters() — split into MP3 by chapters (optional)
-    4. _save_meta() — save .meta.json with full metadata
+    1. parse_page(url) — 抓取并解析页面，获取 AsmrPage
+    2. download_audio_files() — 下载音频 (N_m3u8DL-RE / Python 回退)
+    3. split_by_chapters() — 按章节分割为 MP3（可选）
+    4. _save_meta() — 保存 .meta.json 完整元数据
     """
     try:
         from japanese_asmr.parser import parse_page, PageParseError, AudioNotFoundError
         from japanese_asmr.downloader import download_audio_files, sanitize_filename
         from japanese_asmr.cli import split_by_chapters, _save_meta
 
-        # --- Step 1: Parse page ---
+        # --- 步骤1: 解析页面 ---
         tasks[task_id]["status"] = "running"
         tasks[task_id]["progress"] = "解析页面中..."
         print(f"[FULL-DL] Parsing: {url}")
@@ -1410,7 +1416,7 @@ def _do_full_download(task_id: str, url: str, do_split: bool):
         tasks[task_id]["rj_number"] = page.rj_number or ""
         tasks[task_id]["title"] = page.title
 
-        # --- Step 2: Download audio ---
+        # --- 步骤2: 下载音频 ---
         print(f"[FULL-DL] Downloading {len(page.audio_urls)} audio file(s)...")
         paths = download_audio_files(page.audio_urls, DOWNLOADS_DIR, prefix=prefix)
 
@@ -1419,7 +1425,7 @@ def _do_full_download(task_id: str, url: str, do_split: bool):
             tasks[task_id]["progress"] = "下载失败: 无音频文件生成"
             return
 
-        # --- Step 3: Split by chapters ---
+        # --- 步骤3: 按章节分割 ---
         split_dir = None
         if do_split and page.chapters and paths:
             if page.rj_number:
@@ -1434,7 +1440,7 @@ def _do_full_download(task_id: str, url: str, do_split: bool):
         else:
             tasks[task_id]["progress"] = "下载完成"
 
-        # --- Step 4: Save metadata ---
+        # --- 步骤4: 保存元数据 ---
         _save_meta(paths[0], page)
 
         # Summary

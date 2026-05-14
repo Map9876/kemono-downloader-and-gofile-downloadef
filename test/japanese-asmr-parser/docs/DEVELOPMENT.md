@@ -733,6 +733,116 @@ web/
 
 > https://cnb.cool/kfc60/test/-/git/raw/main/pipeline.py curl下载这个文件作为管线入口文件，先不用改代码，你了解就可以
 
-### 阶段五：当前需求（文档更新 + 未来规划）
+### 阶段五：文档更新 + 未来规划
 
 > 好的更新该项目文档 包括完整安装使用从零流程，包括你执行的python安装还有flare安装等等，后续咋安装，还有使用与更新技术报告，cd /workspace/test/japanese-asmr-parser && uv run python3 -c "..." 比如 # 下载 + 分割一步到位 japanese-asmr download https://japaneseasmr.com/145442/ --split # 对已下载文件分割 japanese-asmr split downloads/RJ01609913.m4a https://japaneseasmr.com/145442/ # 查看章节信息 japanese-asmr info https://japaneseasmr.com/145442/ 这种等等。还有就是m3u8dl会自己下载吗，为什么刚才一开始下载时候没有m3u8dl。需要包含完整思考上下文，因为当前ai对话快关闭了，我需要下一个ai可以做到等同于当前继续开发的效果。不写在 readme，写在dev文档，你可以看到 https://cnb.cool/kfc60/test/-/git/raw/main/pipeline.py其实是从dlsite网页html获取元数据包括时长，标题这俩文本，问题是该dlsite目前有网络问题所以不够灵活，我想的是我搭建一个web，复制其时间，或者时间＋标题，然后经由ai去提取后再调用分段代码，如果是这样的话那就需要一个多模块的输入输出文件路径规范，比如首先japaneseasmr下载的文件 ，比如 /workspace/test/japanese-asmr-parser/downloads/RJ01609913.m4a，那么asmr项目里的web智能扫描仪就会扫描这个路径下的音频文件，用户填写时长文本后再ai提取时长调用分割到对应rj号文件夹路径下，当然如果其大音频已经有子音频文件夹了，就可能是之前处理过或者经由japaneseasmr的时长数据切割过了，此时网页上就不能再处理了 ，japaneseasmr下载的文件也可以顺带一个元数据储存好，比如标题＋分段时长none 或者具体时长以及标题，比如储存在音频储存文件夹内，这样网页上音频既显示 rj号也显示标题更加可视化，或者下载的大文件音频直接就是rj号＋标题.m4a这样更加简单粗暴。这是后续想要实现的目标，还有就是你把之前我多次说过的关于这个总的项目的多次话一字不落也写入文档里包括这次
+
+### 阶段六：Web UI 完善 + Bug 修复
+
+> 问题是下载的在 /workspace/test/downloads文件夹啊之前的是在 /workspace/test/japanese-asmr-parser/downloads 按理说/workspace/test/main.py只是入口啊为啥路径会改变，问题是这样那原来的web扫描系统还能扫描得到吗
+
+> 下载这个 https://japaneseasmr.com/145442/ 的元数据，只需要元数据即可，因为他就是牛体验音频的链接只不过之前没有meta功能所以没有保存。然后下载完了之后，更新完整目前进度为文档报告，包括我的多个原话一字不落，然后push
+
+> 不对我本来就是想push后把它当做储存库的
+
+> RJ01609913这个下载压缩包是空的，另外一个倒是正常怎么回事
+
+> 所以现在是两种方法都可以使用吗更加强壮，还有就是代码注释不用英文
+
+> 网页 🔗📤长按应该有文字注释，就像ant design那一般，当然网页风格不变
+
+> 批量下载这些解释栏跑到网页最上面还上面了被遮住了，注意电脑手机版都是
+
+---
+
+## 9. Web UI Bug 修复与技术说明
+
+### 9.1 下载路径不一致问题
+
+**现象**：`main.py` 作为 CLI 入口时，`DOWNLOADS_DIR` 被设为 `test/downloads/`，但 Web 扫描器在 `japanese-asmr-parser/downloads/` 查找，导致 Web 页面看不到已下载的文件。
+
+**根因**：`main.py` 中的路径硬编码与 `web/app.py` 不一致。
+
+**修复**：统一 `main.py` 和 `web/app.py` 的 `DOWNLOADS_DIR` 和 `SUBTITLES_DIR`，都指向 `japanese-asmr-parser/downloads/` 和 `japanese-asmr-parser/subtitles/`。
+
+### 9.2 RJ01609913 压缩包下载为空
+
+**现象**：RJ01609913（オス牛体験）的 zip 下载是空包，而 RJ01594288 正常。
+
+**根因分析**：
+- RJ01609913 的分割目录名是 `【✅️オス牛体験】搾精士さんのミルキングパーラー6...`（日文标题），不包含 `RJ01609913` 字符串
+- zip 下载逻辑在 `app.py` 三处（`_create_download_zip`、`_stream_download_zip`、`download_zip` 路由）使用 `rj in d.name` 按目录名匹配 RJ 号
+- 匹配失败 → 找不到分割目录 → 空包
+
+**修复方案**：新增 `_find_split_dir_by_rj()` 辅助函数，双重匹配：
+
+```python
+def _find_split_dir_by_rj(rj: str, parent: Path) -> str | None:
+    """通过 RJ 号查找分割目录，支持两种方式：
+    1) 目录名包含 RJ 号
+    2) 通过 .meta.json 反查 RJ 号（文件名不含 RJ 号的情况）
+    """
+    # 方式1: 目录名包含 RJ 号
+    for d in parent.iterdir():
+        if d.is_dir() and rj in d.name and any(d.iterdir()):
+            return str(d)
+    # 方式2: 通过 meta.json 反查
+    for f in parent.iterdir():
+        if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS:
+            meta = _read_meta(f.stem, parent)
+            if meta and meta.get("rj_number") == rj:
+                split_dir = _find_split_dir(f.stem, rj, parent)
+                if split_dir:
+                    return split_dir
+    return None
+```
+
+替换三处 `rj in d.name` 搜索逻辑为 `_find_split_dir_by_rj()` 调用。
+
+**验证**：修复后 RJ01609913 的 zip 包含 **38 个文件**（14 mp3 + 24 字幕），324MB。
+
+### 9.3 Meta.json 文件名不匹配
+
+**现象**：Web 扫描器找不到 RJ01609913 的 meta 信息。
+
+**根因**：meta 文件名为 `RJ01609913.0.meta.json`（编号格式），但对应 m4a 的 stem 是日文标题，两者不匹配。
+
+**修复**：复制 meta 文件并重命名为与 m4a 文件 stem 一致的文件名，如 `【✅️オス牛体験】搾精士さんの...0.meta.json`。
+
+### 9.4 Tooltip 被遮挡问题
+
+**现象**：批量下载等按钮的 tooltip 弹出后跑到页面最上面被遮住，电脑和手机版都有。
+
+**根因**：
+1. Header 按钮在页面最顶部，tooltip 默认向上弹出，被浏览器视口边界裁剪
+2. 文件列表按钮在 `.file-list`（`overflow-y: auto`）内，纯 CSS `::before`/`::after` 伪元素 tooltip 被 `overflow: hidden` 裁剪
+
+**修复**：将纯 CSS tooltip 改为 JS 定位方案：
+- 创建 `.tooltip-popup` 实体元素，`position: fixed`，`z-index: 9999`，挂载到 `<body>`
+- 通过事件委托（`mouseenter`/`mouseleave`/`focus`/`blur`）动态定位
+- 自动检测上下空间：默认向上弹出，上方不足时自动向下；`data-tooltip-below` 属性优先向下
+- 300ms 延迟显示避免快速划过闪烁
+- 左右溢出自动修正，上下边界兜底
+
+### 9.5 代码注释中文化
+
+**修复**：将 `web/app.py` 中所有英文注释和 docstring 转为中文。
+
+---
+
+## 10. 已修复 Bug 汇总（完整版）
+
+| # | Bug | 根因 | 修复 | 影响版本 |
+|---|-----|------|------|---------|
+| 1 | 图片返回 `data:` 占位符 URL | `img.lazy` src 默认为 data URI | 过滤 `data:` 开头的 src | 早期 |
+| 2 | 图片返回网站 logo | 未排除 logo/avatar 元素 | 添加 `skip_classes` 集合 + "logo" 关键字 | 早期 |
+| 3 | 142155 页面找不到音频 | 页面使用 HLS (.m3u8) 非直接 mp3 | 添加选择器 + regex fallback | 早期 |
+| 4 | ffmpeg 下载 HLS 403 | 未携带 Referer | 添加 `-headers "Referer: ..."` | 早期 |
+| 5 | httpx SSL 错误 | 服务器证书问题 | `verify=False` | 早期 |
+| 6 | 临时文件提前删除 | `tempfile.TemporaryDirectory` 在 merge 前清理 | 持久 temp dir + `finally` 清理 | 早期 |
+| 7 | Python HLS 下载慢 | 每分段创建新 httpx.Client | 每线程一个持久连接 `_worker_batch()` | 早期 |
+| 8 | 下载路径不一致 | `main.py` 和 `web/app.py` 的 DOWNLOADS_DIR 不同 | 统一指向 `japanese-asmr-parser/downloads/` | v1.0 |
+| 9 | RJ01609913 zip 为空 | `rj in d.name` 匹配不到日文目录名 | 新增 `_find_split_dir_by_rj()` 双重匹配 | v1.0 |
+| 10 | Meta.json 文件名不匹配 | meta 文件名与 m4a stem 不一致 | 复制 meta 文件匹配 m4a stem | v1.0 |
+| 11 | Tooltip 被遮挡 | 纯 CSS tooltip 被 overflow/视口裁剪 | JS 定位 + fixed + 空间检测 | v1.0 |
+| 12 | 代码注释英文 | 用户要求中文注释 | 全部转中文 | v1.0 |

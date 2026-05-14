@@ -160,6 +160,41 @@ textarea:focus { outline:none; border-color:var(--primary); }
 @media (min-width:769px) {
   .btn-sm .btn-text { display:inline; }
 }
+
+/* Tooltip (Ant Design 风格，由 JS 定位) */
+.tooltip-popup {
+  position: fixed;
+  z-index: 9999;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(0,0,0,.75);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+.tooltip-popup.visible { opacity: 1; }
+.tooltip-popup::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+}
+.tooltip-popup.below::after {
+  top: -8px;
+  border-bottom-color: rgba(0,0,0,.75);
+}
+.tooltip-popup.above::after {
+  bottom: -8px;
+  border-top-color: rgba(0,0,0,.75);
+}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/streamsaver@2.0.6/streamsaver.min.js"></script>
 <script>
@@ -172,10 +207,10 @@ streamSaver.mitm = '/mitm.html';
   <header>
     <h1>🎵 <span>ASMR</span> Audio Splitter</h1>
     <div class="header-actions">
-      <button class="btn btn-sm" onclick="showUrlDownload()" title="URL下载">🔗<span class="btn-text"> URL下载</span></button>
-      <button class="btn btn-sm" onclick="showSubtitleUpload()" title="上传字幕">📤<span class="btn-text"> 上传字幕</span></button>
-      <button class="btn btn-sm" onclick="batchDownload()" title="批量下载">📦<span class="btn-text"> 批量下载</span></button>
-      <button class="btn btn-sm" onclick="refreshFiles()" title="刷新">🔄<span class="btn-text"> 刷新</span></button>
+      <button class="btn btn-sm" onclick="showUrlDownload()" data-tooltip="输入URL下载音频并自动分割" data-tooltip-below>🔗<span class="btn-text"> URL下载</span></button>
+      <button class="btn btn-sm" onclick="showSubtitleUpload()" data-tooltip="上传字幕压缩包（.lrc/.ass/.srt/.vtt）" data-tooltip-below>📤<span class="btn-text"> 上传字幕</span></button>
+      <button class="btn btn-sm" onclick="batchDownload()" data-tooltip="批量下载所有已分割作品的音频+字幕" data-tooltip-below>📦<span class="btn-text"> 批量下载</span></button>
+      <button class="btn btn-sm" onclick="refreshFiles()" data-tooltip="刷新文件列表" data-tooltip-below>🔄<span class="btn-text"> 刷新</span></button>
     </div>
   </header>
   <main>
@@ -235,6 +270,94 @@ streamSaver.mitm = '/mitm.html';
 </div>
 
 <script>
+// ---------------------------------------------------------------------------
+// Tooltip 系统 (Ant Design 风格，JS 定位，不受 overflow 裁剪)
+// ---------------------------------------------------------------------------
+let _tooltipEl = null;
+let _tooltipTimer = null;
+
+function _showTooltip(el) {
+  const text = el.getAttribute('data-tooltip');
+  if (!text) return;
+  if (!_tooltipEl) {
+    _tooltipEl = document.createElement('div');
+    _tooltipEl.className = 'tooltip-popup';
+    document.body.appendChild(_tooltipEl);
+  }
+  _tooltipEl.textContent = text;
+  _tooltipEl.classList.remove('visible', 'above', 'below');
+
+  // 先渲染以获取尺寸
+  _tooltipEl.style.visibility = 'hidden';
+  _tooltipEl.style.display = 'block';
+  const ttRect = _tooltipEl.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  const gap = 8;
+
+  // 判断上方空间是否足够
+  const spaceAbove = elRect.top;
+  const spaceBelow = window.innerHeight - elRect.bottom;
+  const preferBelow = el.hasAttribute('data-tooltip-below');
+  let showBelow;
+  if (preferBelow) {
+    showBelow = spaceBelow >= ttRect.height + gap || spaceBelow > spaceAbove;
+  } else {
+    showBelow = spaceAbove < ttRect.height + gap && spaceBelow >= ttRect.height + gap;
+  }
+
+  let top, left;
+  if (showBelow) {
+    top = elRect.bottom + gap;
+    left = elRect.left + elRect.width / 2 - ttRect.width / 2;
+    _tooltipEl.classList.add('below');
+  } else {
+    top = elRect.top - ttRect.height - gap;
+    left = elRect.left + elRect.width / 2 - ttRect.width / 2;
+    _tooltipEl.classList.add('above');
+  }
+
+  // 防止左右溢出
+  left = Math.max(4, Math.min(left, window.innerWidth - ttRect.width - 4));
+  // 上下边界兜底
+  top = Math.max(4, Math.min(top, window.innerHeight - ttRect.height - 4));
+
+  _tooltipEl.style.left = left + 'px';
+  _tooltipEl.style.top = top + 'px';
+  _tooltipEl.style.visibility = '';
+  requestAnimationFrame(() => _tooltipEl.classList.add('visible'));
+}
+
+function _hideTooltip() {
+  if (_tooltipEl) _tooltipEl.classList.remove('visible');
+}
+
+// 事件委托：对 data-tooltip 元素绑定 mouseenter/mouseleave
+document.addEventListener('mouseenter', (e) => {
+  const el = e.target.closest('[data-tooltip]');
+  if (el) {
+    clearTimeout(_tooltipTimer);
+    _tooltipTimer = setTimeout(() => _showTooltip(el), 300);
+  }
+}, true);
+
+document.addEventListener('mouseleave', (e) => {
+  const el = e.target.closest('[data-tooltip]');
+  if (el) {
+    clearTimeout(_tooltipTimer);
+    _hideTooltip();
+  }
+}, true);
+
+document.addEventListener('focus', (e) => {
+  const el = e.target.closest('[data-tooltip]');
+  if (el) { clearTimeout(_tooltipTimer); _showTooltip(el); }
+}, true);
+
+document.addEventListener('blur', (e) => {
+  const el = e.target.closest('[data-tooltip]');
+  if (el) _hideTooltip();
+}, true);
+
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
@@ -304,7 +427,7 @@ function renderFileList() {
           <span>${f.size_mb} MB</span>
         </div>
       </div>
-      ${f.rj_number && (f.is_split || f.has_subtitles) ? `<button class="file-dl-btn" onclick="event.stopPropagation();downloadZip('${f.rj_number}',this)" title="下载 ${f.rj_number}">⬇</button>` : ''}
+      ${f.rj_number && (f.is_split || f.has_subtitles) ? `<button class="file-dl-btn" onclick="event.stopPropagation();downloadZip('${f.rj_number}',this)" data-tooltip="下载 ${f.rj_number} 音频+字幕压缩包" data-tooltip-below>⬇</button>` : ''}
     </div>
   `).join('');
 }
@@ -373,7 +496,7 @@ function renderDetail() {
     const rj = f.rj_number || (m.rj_number);
     if (rj && (f.is_split || f.has_subtitles)) {
       html += `<div class="action-row" style="margin-top:10px">
-        <button class="btn btn-primary btn-sm" onclick="downloadZip('${rj}',this,document.getElementById('detailDlProgress'))" id="detailDlBtn">📦 下载此作品 (音频+字幕)</button>
+        <button class="btn btn-primary btn-sm" onclick="downloadZip('${rj}',this,document.getElementById('detailDlProgress'))" data-tooltip="下载此作品的分割音频+字幕为zip压缩包" id="detailDlBtn">📦 下载此作品 (音频+字幕)</button>
       </div>
       <div id="detailDlProgress"></div>`;
     }
@@ -396,7 +519,7 @@ function renderDetail() {
     f.split_files.forEach(sf => { html += `<div class="split-file">${sf}</div>`; });
     html += `</div>`;
     html += `<div class="action-row" style="margin-top:12px">
-      <button class="btn btn-danger btn-sm" onclick="deleteSplit()">🗑 删除分割输出</button>
+      <button class="btn btn-danger btn-sm" onclick="deleteSplit()" data-tooltip="删除分割输出目录及文件，不可恢复">🗑 删除分割输出</button>
     </div>`;
   }
 
@@ -433,8 +556,8 @@ function renderDetail() {
       <p style="color:var(--text2);font-size:11px;margin-top:4px">⚠️ CNB AI (glm-5.1) 对敏感内容有过滤，如遇 content_filter 错误请用正则提取或切换 OpenRouter</p>` : ''}
 
       <div class="action-row">
-        <button class="btn btn-primary" onclick="doExtract()" id="extractBtn">🔍 提取章节</button>
-        ${extractedChapters ? `<button class="btn btn-success" onclick="doSplit()">✂️ 确认分割</button>` : ''}
+        <button class="btn btn-primary" onclick="doExtract()" data-tooltip="从文本中提取章节时间戳信息" id="extractBtn">🔍 提取章节</button>
+        ${extractedChapters ? `<button class="btn btn-success" onclick="doSplit()" data-tooltip="按提取的章节分割音频文件">✂️ 确认分割</button>` : ''}
       </div>
 
       ${extractedChapters ? renderChaptersPreview() : ''}
@@ -939,9 +1062,9 @@ async function loadSubtitles(rjNumber) {
 
   // Action buttons
   html += `<div class="action-row" style="margin-top:10px;flex-wrap:wrap">
-    <button class="btn btn-primary btn-sm" onclick="translateSubs()">🌐 AI翻译标题</button>
-    <button class="btn btn-sm" onclick="downloadZip('${rjNumber}')" id="dlBtn">📦 下载音频+字幕</button>
-    <button class="btn btn-danger btn-sm" onclick="deleteSubs()">🗑 删除字幕</button>
+    <button class="btn btn-primary btn-sm" onclick="translateSubs()" data-tooltip="使用AI翻译字幕文件名为中文标题">🌐 AI翻译标题</button>
+    <button class="btn btn-sm" onclick="downloadZip('${rjNumber}')" data-tooltip="下载音频+字幕为zip压缩包" id="dlBtn">📦 下载音频+字幕</button>
+    <button class="btn btn-danger btn-sm" onclick="deleteSubs()" data-tooltip="删除该RJ号下的所有字幕文件">🗑 删除字幕</button>
   </div>
   <div id="dlProgress"></div>`;
 
