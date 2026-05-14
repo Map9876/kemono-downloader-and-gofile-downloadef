@@ -55,6 +55,9 @@ main { display:flex; flex:1; overflow:hidden; }
 .file-info { flex:1; min-width:0; }
 .file-name { font-size:13px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .file-meta { font-size:11px; color:var(--text2); margin-top:2px; display:flex; gap:8px; align-items:center; }
+.file-dl-btn { flex-shrink:0; padding:4px 6px; font-size:14px; border:1px solid #d9d9d9; border-radius:var(--radius); background:var(--card); cursor:pointer; opacity:.5; transition:all .15s; }
+.file-item:hover .file-dl-btn { opacity:1; }
+.file-dl-btn:hover { border-color:var(--primary); color:var(--primary); background:#e6f4ff; }
 .badge { display:inline-block; padding:1px 6px; border-radius:0px; font-size:10px; font-weight:600; }
 .badge-rj { background:#e6f4ff; color:var(--primary); }
 .badge-split { background:#f6ffed; color:#52c41a; }
@@ -142,9 +145,20 @@ textarea:focus { outline:none; border-color:var(--primary); }
 
 /* Responsive */
 @media (max-width:768px) {
+  header { padding:8px 12px; gap:4px; }
+  header h1 { font-size:15px; white-space:nowrap; }
+  .header-actions { gap:4px; flex-shrink:0; }
+  .btn-sm { padding:6px 8px; font-size:14px; }
+  .btn-sm .btn-text { display:none; }
   main { flex-direction:column; }
   .file-list { width:100%; max-height:40vh; border-right:none; border-bottom:1px solid var(--border); }
   .detail-panel { padding:16px; }
+  .info-grid { grid-template-columns:70px 1fr; font-size:12px; }
+  .chapters-table { font-size:11px; }
+  .chapters-table th, .chapters-table td { padding:4px 6px; }
+}
+@media (min-width:769px) {
+  .btn-sm .btn-text { display:inline; }
 }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/streamsaver@2.0.6/streamsaver.min.js"></script>
@@ -158,10 +172,10 @@ streamSaver.mitm = '/mitm.html';
   <header>
     <h1>🎵 <span>ASMR</span> Audio Splitter</h1>
     <div class="header-actions">
-      <button class="btn btn-sm" onclick="showUrlDownload()">🔗 URL下载</button>
-      <button class="btn btn-sm" onclick="showSubtitleUpload()">📤 上传字幕</button>
-      <button class="btn btn-sm" onclick="batchDownload()">📦 批量下载</button>
-      <button class="btn btn-sm" onclick="refreshFiles()">🔄 刷新</button>
+      <button class="btn btn-sm" onclick="showUrlDownload()" title="URL下载">🔗<span class="btn-text"> URL下载</span></button>
+      <button class="btn btn-sm" onclick="showSubtitleUpload()" title="上传字幕">📤<span class="btn-text"> 上传字幕</span></button>
+      <button class="btn btn-sm" onclick="batchDownload()" title="批量下载">📦<span class="btn-text"> 批量下载</span></button>
+      <button class="btn btn-sm" onclick="refreshFiles()" title="刷新">🔄<span class="btn-text"> 刷新</span></button>
     </div>
   </header>
   <main>
@@ -290,6 +304,7 @@ function renderFileList() {
           <span>${f.size_mb} MB</span>
         </div>
       </div>
+      ${f.rj_number && (f.is_split || f.has_subtitles) ? `<button class="file-dl-btn" onclick="event.stopPropagation();downloadZip('${f.rj_number}',this)" title="下载 ${f.rj_number}">⬇</button>` : ''}
     </div>
   `).join('');
 }
@@ -353,6 +368,15 @@ function renderDetail() {
     if (m.url) html += `<span class="info-label">原链接</span><span class="info-value"><a href="${m.url}" target="_blank" style="color:var(--primary)">${m.url}</a></span>`;
     if (m.rj_number) html += `<span class="info-label">RJ 号</span><span class="info-value">${m.rj_number}</span>`;
     html += `</div>`;
+
+    // Single RJ download button
+    const rj = f.rj_number || (m.rj_number);
+    if (rj && (f.is_split || f.has_subtitles)) {
+      html += `<div class="action-row" style="margin-top:10px">
+        <button class="btn btn-primary btn-sm" onclick="downloadZip('${rj}',this,document.getElementById('detailDlProgress'))" id="detailDlBtn">📦 下载此作品 (音频+字幕)</button>
+      </div>
+      <div id="detailDlProgress"></div>`;
+    }
 
     // Chapter list from meta
     if (m.chapters && m.chapters.length > 0) {
@@ -985,10 +1009,11 @@ async function deleteSubs() {
 // ---------------------------------------------------------------------------
 // StreamSaver download
 // ---------------------------------------------------------------------------
-async function downloadZip(rjNumber) {
-  const btn = document.getElementById('dlBtn');
-  const progressEl = document.getElementById('dlProgress');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ 准备中...'; }
+async function downloadZip(rjNumber, btnEl, progressEl) {
+  // Find button and progress elements if not provided
+  if (!btnEl) btnEl = document.getElementById('dlBtn');
+  if (!progressEl) progressEl = document.getElementById('dlProgress');
+  if (btnEl) { btnEl.disabled = true; const orig = btnEl.textContent; btnEl.dataset.origText = orig; btnEl.textContent = '⏳ 准备中...'; }
 
   const url = `/api/download-zip?rj=${rjNumber}`;
   let filename = `${rjNumber}.zip`;
@@ -1078,7 +1103,7 @@ async function downloadZip(rjNumber) {
     a.click();
     if (progressEl) progressEl.innerHTML = '';
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '📦 下载音频+字幕'; }
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = btnEl.dataset.origText || '📦 下载音频+字幕'; }
   }
 }
 
@@ -1090,25 +1115,58 @@ async function batchDownload() {
     return;
   }
 
-  const list = rjs.map(rj => {
+  // Build a list with download buttons
+  let html = `<h2>📦 批量下载</h2>`;
+  html += `<p style="color:var(--text2);font-size:12px;margin-bottom:12px">共 ${rjs.length} 个RJ可下载，点击单独下载或一键全部下载</p>`;
+  html += `<div style="margin-bottom:12px">
+    <button class="btn btn-primary btn-sm" onclick="batchDownloadAll()" id="batchAllBtn">⬇️ 全部下载</button>
+  </div>`;
+  html += `<div id="batchList">`;
+  rjs.forEach(rj => {
     const f = files.find(f => f.rj_number === rj);
     const tags = [];
     if (f.is_split) tags.push('音频');
     if (f.has_subtitles) tags.push('字幕');
-    return `${rj} (${tags.join('+')})`;
-  }).join('\n');
+    html += `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #e8e8e8">
+      <span class="badge badge-rj">${rj}</span>
+      <span style="flex:1;font-size:12px;color:var(--text2)">${f.title || f.filename}</span>
+      <span style="font-size:11px;color:var(--text2)">${tags.join('+')}</span>
+      <button class="btn btn-sm" onclick="downloadZip('${rj}',this)" id="batchDl_${rj}">⬇️</button>
+    </div>`;
+  });
+  html += `</div>`;
 
-  if (!confirm(`将下载以下 ${rjs.length} 个RJ的压缩包:\n${list}\n\n是否继续？`)) return;
+  // Show in modal
+  let modal = document.getElementById('batchModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'batchModal';
+    modal.className = 'modal-overlay';
+    modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = `<div class="modal">${html}<button class="btn btn-sm" style="margin-top:16px" onclick="document.getElementById('batchModal').style.display='none'">关闭</button></div>`;
+  modal.style.display = 'flex';
 
-  // Download each RJ as a separate zip
+  // Store RJ list for batch download
+  window._batchRjs = rjs;
+}
+
+async function batchDownloadAll() {
+  const btn = document.getElementById('batchAllBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 下载中...'; }
+
+  const rjs = window._batchRjs || [];
   for (let i = 0; i < rjs.length; i++) {
     const rj = rjs[i];
+    const itemBtn = document.getElementById(`batchDl_${rj}`);
+    if (itemBtn) { itemBtn.disabled = true; itemBtn.textContent = '⏳'; }
     const url = `/api/download-zip?rj=${rj}`;
     try {
       const fileStream = streamSaver.createWriteStream(`${rj}.zip`);
       const writer = fileStream.getWriter();
       const response = await fetch(url);
-      if (!response.ok) continue;
+      if (!response.ok) { if (itemBtn) itemBtn.textContent = '❌'; continue; }
       const reader = response.body.getReader();
       while (true) {
         const { done, value } = await reader.read();
@@ -1116,14 +1174,17 @@ async function batchDownload() {
         await writer.write(value);
       }
       await writer.close();
+      if (itemBtn) itemBtn.textContent = '✅';
     } catch (err) {
       console.warn(`Download ${rj} failed, fallback:`, err);
       const a = document.createElement('a');
       a.href = url;
       a.download = `${rj}.zip`;
       a.click();
+      if (itemBtn) itemBtn.textContent = '⬇️';
     }
   }
+  if (btn) { btn.disabled = false; btn.textContent = '⬇️ 全部下载'; }
 }
 
 // ---------------------------------------------------------------------------
