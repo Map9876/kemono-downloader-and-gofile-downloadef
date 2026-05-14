@@ -58,6 +58,7 @@ class AsmrPage:
     image_url: Optional[str]
     description: str = ""
     chapters: list[Chapter] = field(default_factory=list)
+    cv: str = ""
 
 
 def _resolve_url(base: str, src: str) -> str:
@@ -81,6 +82,24 @@ def _time_to_seconds(time_str: str) -> float:
     elif len(parts) == 2:
         return int(parts[0]) * 60 + int(parts[1])
     return 0.0
+
+
+CF_WORKERS_PROXY = "https://c.map987.dpdns.org/"
+
+
+def _fetch_via_cf_workers(url: str, timeout: float = 30.0) -> str:
+    """Fetch a page through Cloudflare Workers proxy to bypass CF challenges."""
+    from urllib.parse import quote
+    import httpx as _httpx
+    try:
+        proxy_url = CF_WORKERS_PROXY + quote(url, safe="")
+        r = _httpx.get(proxy_url, timeout=timeout, follow_redirects=True)
+        r.raise_for_status()
+        logger.info(f"CF Workers proxy succeeded for {url[:80]}")
+        return r.text
+    except Exception as e:
+        logger.debug(f"CF Workers proxy failed: {e}")
+    return ""
 
 
 def _fetch_via_flaresolverr(url: str, timeout: float = 60.0) -> str:
@@ -123,9 +142,13 @@ def parse_page(url: str, *, timeout: float = 30.0) -> AsmrPage:
             resp.raise_for_status()
             html = resp.text
     except httpx.HTTPError as e:
-        # If direct request fails (e.g. Cloudflare 403), try FlareSolverr
-        logger.info(f"Direct request failed ({e}), trying FlareSolverr...")
-        html = _fetch_via_flaresolverr(url, timeout=timeout * 2)
+        # If direct request fails (e.g. Cloudflare 403), try CF Workers proxy first
+        logger.info(f"Direct request failed ({e}), trying CF Workers proxy...")
+        html = _fetch_via_cf_workers(url, timeout=timeout)
+        if not html:
+            # Fall back to FlareSolverr
+            logger.info("CF Workers proxy failed, trying FlareSolverr...")
+            html = _fetch_via_flaresolverr(url, timeout=timeout * 2)
         if not html:
             raise PageParseError(f"Failed to fetch {url}: {e}") from e
 
@@ -245,6 +268,13 @@ def _parse_soup(url: str, soup: BeautifulSoup) -> AsmrPage:
     if desc_el:
         description = desc_el.get_text(strip=True)
 
+    # --- CV info ---
+    cv = ""
+    page_text = soup.get_text()
+    cv_match = re.search(r'CV:\s*([^\n<]+)', page_text)
+    if cv_match:
+        cv = cv_match.group(1).strip()
+
     # --- Chapters (from chapter_list table) ---
     chapters: list[Chapter] = []
     seen_times: set[str] = set()
@@ -281,4 +311,5 @@ def _parse_soup(url: str, soup: BeautifulSoup) -> AsmrPage:
         image_url=image_url,
         description=description,
         chapters=chapters,
+        cv=cv,
     )

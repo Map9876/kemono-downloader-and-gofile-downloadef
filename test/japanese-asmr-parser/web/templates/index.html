@@ -295,6 +295,15 @@ function renderFileList() {
 }
 
 function selectFile(path) {
+  if (selectedFile && selectedFile.path === path) {
+    // Click again → deselect (collapse)
+    selectedFile = null;
+    extractedChapters = null;
+    subtitleData = null;
+    renderFileList();
+    renderDetail();
+    return;
+  }
   selectedFile = files.find(f => f.path === path);
   extractedChapters = null;
   subtitleData = null;
@@ -334,6 +343,28 @@ function renderDetail() {
       <span class="info-label">状态</span><span class="info-value">${f.is_split ? `<span class="badge badge-split">已分割 (${f.split_count} 个文件)</span>` : '<span class="badge badge-pending">待处理</span>'}</span>
       ${f.has_meta ? `<span class="info-label">元数据</span><span class="info-value">✅ 已保存</span>` : ''}
     </div>`;
+
+  // Meta info (CV, URL, chapters from .meta.json)
+  if (f.meta) {
+    const m = f.meta;
+    html += `<h3 style="margin-top:14px">📋 作品信息</h3>`;
+    html += `<div class="info-grid">`;
+    if (m.cv) html += `<span class="info-label">CV</span><span class="info-value">${m.cv}</span>`;
+    if (m.url) html += `<span class="info-label">原链接</span><span class="info-value"><a href="${m.url}" target="_blank" style="color:var(--primary)">${m.url}</a></span>`;
+    if (m.rj_number) html += `<span class="info-label">RJ 号</span><span class="info-value">${m.rj_number}</span>`;
+    html += `</div>`;
+
+    // Chapter list from meta
+    if (m.chapters && m.chapters.length > 0) {
+      html += `<h3 style="margin-top:12px">🎵 章节列表 (${m.chapters.length})</h3>`;
+      html += `<table class="chapters-table" style="font-size:12px">`;
+      html += `<tr><th>#</th><th>标题</th><th>起始</th></tr>`;
+      m.chapters.forEach((ch, i) => {
+        html += `<tr><td>${i+1}</td><td>${ch.title}</td><td>${ch.start_time || ''}</td></tr>`;
+      });
+      html += `</table>`;
+    }
+  }
 
   // Split files list
   if (f.is_split && f.split_files.length > 0) {
@@ -633,11 +664,13 @@ async function fetchPageInfo() {
       html += `</table>`;
     }
     
-    // Download button
+    // Download buttons
     if (result.m3u8_url) {
-      html += `<div class="action-row" style="margin-top:12px">`;
-      html += `<button class="btn btn-primary" onclick="startHlsDownload('${result.m3u8_url}','${result.rj_number}',\`${(result.title||'').replace(/`/g,"'")}\`)" id="dlHlsBtn">⬇️ 下载音频 (HLS→m4a)</button>`;
+      html += `<div class="action-row" style="margin-top:12px;flex-wrap:wrap">`;
+      html += `<button class="btn btn-primary" onclick="startFullDownload('${url.replace(/'/g,"\\'")}')" id="dlFullBtn">⬇️ 一键下载+分割</button>`;
+      html += `<button class="btn btn-sm" onclick="startHlsDownload('${result.m3u8_url}','${result.rj_number}',\`${(result.title||'').replace(/`/g,"'")}\`)" id="dlHlsBtn">仅下载音频</button>`;
       html += `</div>`;
+      html += `<div id="fullDownloadProgress"></div>`;
     } else {
       html += `<p style="color:var(--warning);margin-top:8px;font-size:12px">⚠️ 未找到 m3u8 音频源</p>`;
     }
@@ -670,6 +703,55 @@ function copyDescToExtract() {
   const ta = document.getElementById('extractText');
   if (ta) {
     ta.value = window._pageInfo.description;
+  }
+}
+
+async function startFullDownload(url) {
+  const btn = document.getElementById('dlFullBtn');
+  const progEl = document.getElementById('fullDownloadProgress');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 下载中...'; }
+
+  try {
+    const resp = await fetch('/api/download-full', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url, split: true}),
+    });
+    const result = await resp.json();
+
+    if (result.error) {
+      if (progEl) progEl.innerHTML = `<p style="color:var(--danger)">❌ ${result.error}</p>`;
+      if (btn) { btn.disabled = false; btn.textContent = '⬇️ 一键下载+分割'; }
+      return;
+    }
+
+    const taskId = result.task_id;
+    if (progEl) {
+      progEl.innerHTML = `<p style="color:var(--primary)">⬇️ 任务已启动 (task: ${taskId})</p>
+        <div class="progress-bar" style="margin-top:4px"><div class="progress-fill" id="fullProgressFill" style="width:0%"></div></div>
+        <p style="font-size:12px;color:var(--text2);margin-top:4px" id="fullProgressText">排队中...</p>`;
+    }
+
+    // Poll for status
+    const pollTimer = setInterval(async () => {
+      const task = await (await fetch(`/api/task/${taskId}`)).json();
+      const fillEl = document.getElementById('fullProgressFill');
+      const textEl = document.getElementById('fullProgressText');
+      if (textEl) textEl.textContent = task.progress || task.status;
+      if (fillEl) {
+        if (task.status === 'completed') { fillEl.style.width = '100%'; clearInterval(pollTimer); await refreshFiles(); }
+        else if (task.status === 'running') fillEl.style.width = '50%';
+        else if (task.status === 'failed') { fillEl.style.width = '100%'; fillEl.style.background = 'var(--danger)'; clearInterval(pollTimer); }
+      }
+      if (btn && (task.status === 'completed' || task.status === 'failed')) {
+        btn.disabled = false;
+        btn.textContent = '⬇️ 一键下载+分割';
+      }
+    }, 3000);
+
+  } catch (e) {
+    if (progEl) progEl.innerHTML = `<p style="color:var(--danger)">❌ ${e.message}</p>`;
+    if (btn) { btn.disabled = false; btn.textContent = '⬇️ 一键下载+分割'; }
   }
 }
 

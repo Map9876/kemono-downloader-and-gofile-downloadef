@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -13,6 +14,28 @@ from .parser import AsmrPage, parse_page, _time_to_seconds
 from .downloader import render_videos, download_file, download_audio_files, sanitize_filename
 
 logger = logging.getLogger("japanese_asmr")
+
+
+def _save_meta(audio_path, page: AsmrPage) -> None:
+    """Save .meta.json alongside the audio file for app.py to read."""
+    import json as _json
+    from pathlib import Path
+    meta_path = Path(audio_path).parent / f"{Path(audio_path).stem}.meta.json"
+    meta = {
+        "rj_number": page.rj_number or "",
+        "title": page.title,
+        "cv": page.cv,
+        "url": page.url,
+        "audio_urls": page.audio_urls,
+        "image_url": page.image_url or "",
+        "chapters": [
+            {"title": ch.title, "start_time": ch.start_time, "start_seconds": ch.start_seconds}
+            for ch in page.chapters
+        ],
+        "description": page.description[:4000] if page.description else "",
+    }
+    meta_path.write_text(_json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    logger.info(f"Saved metadata to {meta_path}")
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -84,17 +107,29 @@ def download(url: str, output: str, no_video: bool, do_split: bool, image_only: 
         return
 
     if no_video or do_split:
+        # Use RJ number as prefix if available, otherwise title
+        if page.rj_number:
+            prefix = page.rj_number
+        else:
+            prefix = sanitize_filename(page.title)
         # Download audio only
-        paths = download_audio_files(page.audio_urls, output, prefix=sanitize_filename(page.title))
+        paths = download_audio_files(page.audio_urls, output, prefix=prefix)
         click.echo(f"\nDownloaded {len(paths)} audio file(s) to {output}/")
 
         if do_split and page.chapters and paths:
             # Split the first (main) audio file by chapters
             main_audio = paths[0]
-            split_dir = os.path.join(output, sanitize_filename(page.title))
+            if page.rj_number:
+                split_dir = os.path.join(output, f"{page.rj_number}_{sanitize_filename(page.title)}")
+            else:
+                split_dir = os.path.join(output, sanitize_filename(page.title))
             click.echo(f"\nSplitting by {len(page.chapters)} chapters...")
             output_files = split_by_chapters(main_audio, page.chapters, split_dir)
             click.echo(f"Split into {len(output_files)} file(s) in {split_dir}/")
+
+        # Save .meta.json alongside the audio file so app.py can read it
+        if paths:
+            _save_meta(paths[0], page)
         return
 
     # Full pipeline: download + render video
@@ -244,6 +279,7 @@ def split(input_file: str, url: str, output: str) -> None:
 
     out_dir = output or os.path.join(os.path.dirname(input_file) or ".", sanitize_filename(page.title))
     output_files = split_by_chapters(input_file, page.chapters, out_dir)
+    _save_meta(input_file, page)
     click.echo(f"\nSplit into {len(output_files)} file(s) in {out_dir}/")
 
 

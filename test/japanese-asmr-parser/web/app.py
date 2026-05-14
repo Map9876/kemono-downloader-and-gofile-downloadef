@@ -1209,199 +1209,50 @@ def serve_download(filename):
 # Cloudflare Workers proxy fetch + HLS download
 # ---------------------------------------------------------------------------
 
-CF_WORKERS_PROXY = "https://c.map987.dpdns.org/"
-
-
 @app.route("/api/fetch-page", methods=["POST"])
 def fetch_page():
-    """Fetch a page through Cloudflare Workers proxy to bypass CF protection.
+    """Fetch a page and parse work info using CLI module's parser.
     
-    Extracts work info (title, RJ, track list, m3u8 URL) from japaneseasmr.com pages.
+    Uses CF Workers proxy if direct request fails (same logic as CLI).
     """
-    from urllib.parse import quote
     data = request.json or {}
     url = data.get("url", "").strip()
     
     if not url:
         return jsonify({"error": "请提供 URL"}), 400
     
-    # Build proxy URL
-    proxy_url = CF_WORKERS_PROXY + quote(url, safe="")
-    
-    print(f"[FETCH-PAGE] Proxy: {proxy_url[:100]}")
-    
     try:
-        resp = req_lib.get(proxy_url, timeout=30)
-        resp.raise_for_status()
-        html = resp.text
+        from japanese_asmr.parser import parse_page, PageParseError, AudioNotFoundError
+        page = parse_page(url)
+    except AudioNotFoundError:
+        return jsonify({"error": "页面中未找到音频源"}), 404
+    except PageParseError as e:
+        return jsonify({"error": f"页面解析失败: {e}"}), 500
     except Exception as e:
-        return jsonify({"error": f"代理获取失败: {e}"}), 500
+        return jsonify({"error": f"获取失败: {e}"}), 500
     
-    print(f"[FETCH-PAGE] Got {len(html)} bytes")
-    
-    # Parse the page
-    info = _parse_japaneseasmr_page(html)
-    info["source_url"] = url
-    return jsonify(info)
-
-
-def _parse_japaneseasmr_page(html: str) -> dict:
-    """Parse japaneseasmr.com page HTML to extract work info."""
-    import re as _re
-    
-    # Title from <title> tag
-    title_match = _re.search(r'<title>(.*?)</title>', html)
-    title = title_match.group(1).strip() if title_match else ""
-    # Clean HTML entities
-    title = title.replace("&#x2705;", "✅").replace("&#8211;", "–").replace("&#8217;", "'")
-    # Remove site suffix
-    title = _re.sub(r'\s*–\s*Japanese ASMR\s*$', '', title).strip()
-    
-    # RJ number
-    rj_match = _re.search(r'(RJ\d{6,10})', html)
-    rj_number = rj_match.group(1) if rj_match else ""
-    
-    # m3u8 URL
-    m3u8_match = _re.search(r"var audioSrc\s*=\s*'(https?://[^']+)'", html)
-    m3u8_url = m3u8_match.group(1) if m3u8_match else ""
-    
-    # CV info
-    cv_match = _re.search(r'CV:\s*([^\n<]+)', html)
-    cv = cv_match.group(1).strip() if cv_match else ""
-    
-    # Track list - extract from the page
-    # Pattern: timestamp + track title
-    tracks = []
-    
-    # Method 1: Look for track entries with timestamps in the chapter playlist
-    # Pattern: HH:MM:SS or MM:SS followed by track number + title
-    track_pattern = _re.compile(
-        r'(\d{1,2}:\d{2}(?::\d{2})?)\s*\n\s*(\d{2}\.\s*[^\n]+)',
-        _re.MULTILINE
-    )
-    
-    # Alternative: extract from the structured content
-    # Find all lines like: 01.誓約の儀式「人権を捧げるおちんぽキス」
-    # with preceding timestamps
-    
-    # Get text content (strip HTML)
-    text = _re.sub(r'<script[^>]*>.*?</script>', '', html, flags=_re.DOTALL)
-    text = _re.sub(r'<style[^>]*>.*?</style>', '', text, flags=_re.DOTALL)
-    text = _re.sub(r'<[^>]+>', '\n', text)
-    text = _re.sub(r'\n{3,}', '\n\n', text)
-    text = _re.sub(r'&nbsp;', ' ', text)
-    text = _re.sub(r'&#(\d+);', lambda m: chr(int(m.group(1))), text)
-    text = _re.sub(r'&#x([0-9a-fA-F]+);', lambda m: chr(int(m.group(1), 16)), text)
-    
-    # Find track entries
-    # Pattern: timestamp \n number.title
-    # Note: timestamps are ABSOLUTE offsets (00:00:00, 00:10:29, ...), not durations
-    track_entries = _re.findall(
-        r'(\d{1,2}:\d{2}(?::\d{2})?)\s*\n\s*(\d{2}\.([^\n]+?)(?:-BGMなし)?)\s*\n',
-        text
-    )
-    
-    # Also try to extract durations from description: ■トラック01 ... (10:29)
-    desc_durations = {}
-    desc_track_pattern = _re.findall(
-        r'■トラック(\d+)\s+.*?（(\d{1,2}:\d{2}(?::\d{2})?)）',
-        text
-    )
-    for num, dur in desc_track_pattern:
-        desc_durations[int(num)] = dur
-    
-    # Convert absolute timestamps to seconds
-    def ts_to_sec(ts):
-        parts = ts.split(":")
-        if len(parts) == 3:
-            return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
-        elif len(parts) == 2:
-            return int(parts[0]) * 60 + int(parts[1])
-        return 0
-    
-    # First pass: collect ALL entries with offsets (including BGM-less for offset calc)
-    all_entries = [(ts_to_sec(ts), full_title) for ts, full_title, _ in track_entries]
-    
-    # Deduplicate: keep only first occurrence of each track (skip BGM-less dupes)
-    seen_titles = set()
-    unique_entries = []  # (offset_sec, track_title)
-    for offset_sec, full_title in all_entries:
-        clean_title = _re.sub(r'-BGMなし$', '', full_title).strip()
-        if clean_title in seen_titles:
-            continue
-        seen_titles.add(clean_title)
-        unique_entries.append((offset_sec, full_title))
-    
-    # Calculate durations from consecutive offsets
-    chapters = []
-    for i, (offset_sec, full_title) in enumerate(unique_entries):
-        # Duration = next offset - current offset (use ALL entries for offset, not just deduped)
-        # Find the next offset from the full list
-        next_offset = None
-        for all_off, all_title in all_entries:
-            if all_off > offset_sec:
-                next_offset = all_off
-                break
-        
-        if next_offset:
-            dur_sec = next_offset - offset_sec
-        else:
-            # Last track: try description duration
-            num_match = _re.match(r'(\d+)\.', full_title)
-            track_num = int(num_match.group(1)) if num_match else 0
-            if track_num in desc_durations:
-                dur_sec = ts_to_sec(desc_durations[track_num])
-            else:
-                dur_sec = 0
-        
-        if dur_sec < 60:
-            continue  # Skip very short or unknown duration entries
-        
-        # Format duration
-        h, m, s = dur_sec // 3600, (dur_sec % 3600) // 60, dur_sec % 60
-        if h > 0:
-            duration = f"{h}:{m:02d}:{s:02d}"
-        else:
-            duration = f"{m}:{s:02d}"
-        
-        # Extract track number
-        num_match = _re.match(r'(\d+)\.', full_title)
-        track_num = num_match.group(1) if num_match else str(len(chapters) + 1)
-        
-        # Clean title
-        title_clean = _re.sub(r'^\d+\.', '', full_title).strip()
-        
-        chapters.append({
-            "index": len(chapters) + 1,
-            "original_id": f"Track{track_num.zfill(2)}",
-            "title": title_clean,
-            "duration": duration,
-            "duration_sec": dur_sec,
-        })
-    
-    # Also extract the full description text for AI extraction
-    # Find the entry-content div
-    desc_match = _re.search(
-        r'class="entry-content"[^>]*>(.*?)(?:<div\s+class="share|<!-- responses)',
-        html, _re.DOTALL
-    )
-    description = ""
-    if desc_match:
-        description = _re.sub(r'<[^>]+>', '\n', desc_match.group(1))
-        description = _re.sub(r'\n{3,}', '\n\n', description).strip()
-        description = _re.sub(r'&nbsp;', ' ', description)
-        description = _re.sub(r'&#(\d+);', lambda m: chr(int(m.group(1))), description)
-        description = _re.sub(r'&#x([0-9a-fA-F]+);', lambda m: chr(int(m.group(1), 16)), description)
-    
-    return {
-        "title": title,
-        "rj_number": rj_number,
-        "cv": cv,
-        "m3u8_url": m3u8_url,
-        "chapters": chapters,
-        "description": description[:8000],  # Limit for AI extraction
-        "total_chapters": len(chapters),
+    info = {
+        "source_url": url,
+        "title": page.title,
+        "rj_number": page.rj_number or "",
+        "cv": page.cv or "",
+        "m3u8_url": page.audio_urls[0] if page.audio_urls else "",
+        "audio_urls": page.audio_urls,
+        "image_url": page.image_url or "",
+        "total_chapters": len(page.chapters),
+        "chapters": [
+            {
+                "original_id": str(i + 1),
+                "title": ch.title,
+                "start_time": ch.start_time,
+                "duration": "",
+                "start_seconds": ch.start_seconds,
+            }
+            for i, ch in enumerate(page.chapters)
+        ],
+        "description": page.description[:2000] if page.description else "",
     }
+    return jsonify(info)
 
 
 @app.route("/api/download-hls", methods=["POST"])
@@ -1453,48 +1304,36 @@ def download_hls():
 
 
 def _do_hls_download(task_id: str, m3u8_url: str, output_path: str, rj_number: str, title: str):
-    """Download HLS stream via ffmpeg in a background thread."""
+    """Download HLS stream via CLI module (N_m3u8DL-RE with headers) in a background thread."""
     try:
+        from japanese_asmr.downloader import download_hls as cli_download_hls
+
         tasks[task_id]["status"] = "running"
         tasks[task_id]["progress"] = "下载中..."
         
         print(f"[HLS-DL] Starting: {m3u8_url} -> {output_path}")
         
-        # Use ffmpeg to download and convert
-        cmd = [
-            "ffmpeg", "-y",
-            "-i", m3u8_url,
-            "-c:a", "aac",
-            "-b:a", "256k",
-            "-vn",
-            output_path,
-        ]
+        # Use CLI module's download_hls — it uses N_m3u8DL-RE with proper
+        # Referer/User-Agent headers (avoids 403 from m3u8 server)
+        cli_download_hls(m3u8_url, output_path, workers=16)
         
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=3600,  # 1 hour max
-        )
-        
-        if result.returncode != 0:
-            error_msg = result.stderr[-500:] if result.stderr else "未知错误"
-            print(f"[HLS-DL] ffmpeg failed: {error_msg}")
+        if not Path(output_path).exists():
             tasks[task_id]["status"] = "failed"
-            tasks[task_id]["progress"] = f"下载失败: {error_msg[:200]}"
+            tasks[task_id]["progress"] = "下载失败: 输出文件未生成"
             return
-        
+
         # Save meta.json
+        meta = {
+            "download_time": datetime.now().isoformat(),
+            "source_m3u8": m3u8_url,
+        }
         if rj_number:
-            meta_path = Path(output_path).parent / f"{Path(output_path).stem}.meta.json"
-            meta = {
-                "rj_number": rj_number,
-                "title": title,
-                "download_time": datetime.now().isoformat(),
-                "source_m3u8": m3u8_url,
-            }
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, ensure_ascii=False, indent=2)
+            meta["rj_number"] = rj_number
+        if title:
+            meta["title"] = title
+        meta_path = Path(output_path).parent / f"{Path(output_path).stem}.meta.json"
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
         
         file_size_mb = round(Path(output_path).stat().st_size / 1024 / 1024, 2)
         print(f"[HLS-DL] Complete: {output_path} ({file_size_mb} MB)")
@@ -1503,12 +1342,121 @@ def _do_hls_download(task_id: str, m3u8_url: str, output_path: str, rj_number: s
         tasks[task_id]["progress"] = f"下载完成! {file_size_mb} MB"
         tasks[task_id]["output_path"] = output_path
         
-    except subprocess.TimeoutExpired:
-        tasks[task_id]["status"] = "failed"
-        tasks[task_id]["progress"] = "下载超时 (1小时限制)"
     except Exception as e:
         tasks[task_id]["status"] = "failed"
         tasks[task_id]["progress"] = f"下载失败: {e}"
+
+
+@app.route("/api/download-full", methods=["POST"])
+def download_full():
+    """Full pipeline: parse page → download audio → split by chapters → save metadata.
+
+    This is a long-running operation that runs in a background thread.
+    Uses the CLI module's parse_page() + download + split logic.
+    """
+    data = request.json or {}
+    url = data.get("url", "").strip()
+    split = data.get("split", True)
+
+    if not url:
+        return jsonify({"error": "请提供 url"}), 400
+
+    task_id = uuid.uuid4().hex[:8]
+    tasks[task_id] = {
+        "id": task_id,
+        "status": "pending",
+        "progress": "排队中",
+        "url": url,
+        "created": datetime.now().isoformat(),
+    }
+
+    thread = threading.Thread(
+        target=_do_full_download,
+        args=(task_id, url, split),
+        daemon=True,
+    )
+    thread.start()
+
+    return jsonify({"task_id": task_id, "status": "started"})
+
+
+def _do_full_download(task_id: str, url: str, do_split: bool):
+    """Full download pipeline in a background thread.
+
+    1. parse_page(url) — fetch & parse, get AsmrPage
+    2. download_audio_files() — download audio (N_m3u8DL-RE / Python fallback)
+    3. split_by_chapters() — split into MP3 by chapters (optional)
+    4. _save_meta() — save .meta.json with full metadata
+    """
+    try:
+        from japanese_asmr.parser import parse_page, PageParseError, AudioNotFoundError
+        from japanese_asmr.downloader import download_audio_files, sanitize_filename
+        from japanese_asmr.cli import split_by_chapters, _save_meta
+
+        # --- Step 1: Parse page ---
+        tasks[task_id]["status"] = "running"
+        tasks[task_id]["progress"] = "解析页面中..."
+        print(f"[FULL-DL] Parsing: {url}")
+
+        page = parse_page(url)
+
+        # Use RJ number as prefix if available
+        if page.rj_number:
+            prefix = page.rj_number
+        else:
+            prefix = sanitize_filename(page.title)
+
+        tasks[task_id]["progress"] = f"解析完成: {page.title[:50]} | RJ:{page.rj_number or 'N/A'} | 下载中..."
+        tasks[task_id]["rj_number"] = page.rj_number or ""
+        tasks[task_id]["title"] = page.title
+
+        # --- Step 2: Download audio ---
+        print(f"[FULL-DL] Downloading {len(page.audio_urls)} audio file(s)...")
+        paths = download_audio_files(page.audio_urls, DOWNLOADS_DIR, prefix=prefix)
+
+        if not paths:
+            tasks[task_id]["status"] = "failed"
+            tasks[task_id]["progress"] = "下载失败: 无音频文件生成"
+            return
+
+        # --- Step 3: Split by chapters ---
+        split_dir = None
+        if do_split and page.chapters and paths:
+            if page.rj_number:
+                split_dir = os.path.join(DOWNLOADS_DIR, f"{page.rj_number}_{sanitize_filename(page.title)}")
+            else:
+                split_dir = os.path.join(DOWNLOADS_DIR, sanitize_filename(page.title))
+
+            tasks[task_id]["progress"] = f"下载完成，分割中... ({len(page.chapters)} chapters)"
+            print(f"[FULL-DL] Splitting by {len(page.chapters)} chapters...")
+            output_files = split_by_chapters(paths[0], page.chapters, split_dir)
+            print(f"[FULL-DL] Split into {len(output_files)} file(s)")
+        else:
+            tasks[task_id]["progress"] = "下载完成"
+
+        # --- Step 4: Save metadata ---
+        _save_meta(paths[0], page)
+
+        # Summary
+        total_size = sum(Path(p).stat().st_size for p in paths if Path(p).exists())
+        size_mb = round(total_size / 1024 / 1024, 2)
+        summary = f"完成! RJ:{page.rj_number or 'N/A'} | {len(paths)} 音频 | {size_mb} MB"
+        if split_dir:
+            summary += f" | 已分割 {len(page.chapters)} chapters"
+
+        tasks[task_id]["status"] = "completed"
+        tasks[task_id]["progress"] = summary
+        tasks[task_id]["output_path"] = str(paths[0])
+        tasks[task_id]["rj_number"] = page.rj_number or ""
+        tasks[task_id]["title"] = page.title
+
+        print(f"[FULL-DL] {summary}")
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        tasks[task_id]["status"] = "failed"
+        tasks[task_id]["progress"] = f"失败: {e}"
 
 
 # ---------------------------------------------------------------------------
