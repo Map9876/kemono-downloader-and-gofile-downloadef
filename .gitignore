@@ -3,3 +3,10 @@ package-lock.json
 *.iso
 *.img
 __pycache__/
+*.m4a
+*.mp3
+*.m3u8
+*.ts
+.hls_tmp_*
+*.copy.*
+asmr-toolkit
